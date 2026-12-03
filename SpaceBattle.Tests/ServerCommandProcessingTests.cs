@@ -1,0 +1,289 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using SpaceBattle.Server.CommandProcessing;
+using SpaceBattle.Server.Contracts;
+using SpaceBattle.Server.Games;
+
+namespace SpaceBattle.Lib.Tests;
+
+public sealed class ServerCommandProcessingTests
+{
+    [Fact]
+    public async Task WorkerProcessesDomainCommandsAndUpdatesGameState()
+    {
+        using var factory = new CustomConfigServerFactory(new Dictionary<string, string?>
+        {
+            ["Server:Workers:WorkerCount"] = "2",
+            ["Server:RateLimit:BurstCapacity"] = "100",
+            ["Server:RateLimit:RefillPerSecond"] = "100"
+        });
+        using var client = factory.CreateClient();
+
+        // 1. Start with velocity [3, -2]
+        var startAccepted = await PostCommandAsync(client, "player1", "match-42", "Start", new { velocity = new[] { 3, -2 } });
+        var startStatus = await WaitForTerminalStatusAsync(client, startAccepted.CommandId);
+        Assert.Equal("succeeded", startStatus.Status);
+        Assert.NotNull(startStatus.Result);
+        Assert.True(startStatus.Result.IsActive);
+        Assert.Equal(new[] { 3, -2 }, startStatus.Result.Velocity);
+        Assert.Equal(new[] { 0, 0 }, startStatus.Result.Position);
+
+        // 2. Move executes SpaceBattle.Lib.MoveCommand -> Position becomes [3, -2]
+        var moveAccepted = await PostCommandAsync(client, "player1", "match-42", "Move", new { });
+        var moveStatus = await WaitForTerminalStatusAsync(client, moveAccepted.CommandId);
+        Assert.Equal("succeeded", moveStatus.Status);
+        Assert.NotNull(moveStatus.Result);
+        Assert.Equal(new[] { 3, -2 }, moveStatus.Result.Position);
+        Assert.Equal(2, moveStatus.Result.GameVersion);
+
+        // 3. Rotate executes SpaceBattle.Lib.RotateCommand -> Angle updates by 2/8 -> 1/4
+        var rotateAccepted = await PostCommandAsync(client, "player1", "match-42", "Rotate", new { delta = 2 });
+        var rotateStatus = await WaitForTerminalStatusAsync(client, rotateAccepted.CommandId);
+        Assert.Equal("succeeded", rotateStatus.Status);
+        Assert.NotNull(rotateStatus.Result);
+        Assert.Equal("1 / 4", rotateStatus.Result.Angle);
+
+        // 4. Stop deactivates ship and resets velocity
+        var stopAccepted = await PostCommandAsync(client, "player1", "match-42", "Stop", new { });
+        var stopStatus = await WaitForTerminalStatusAsync(client, stopAccepted.CommandId);
+        Assert.Equal("succeeded", stopStatus.Status);
+        Assert.NotNull(stopStatus.Result);
+        Assert.False(stopStatus.Result.IsActive);
+        Assert.Equal(new[] { 0, 0 }, stopStatus.Result.Velocity);
+    }
+
+    [Fact]
+    public async Task CommandsForSameGameExecuteSequentiallyInFifoOrderWithoutOverlap()
+    {
+        var executedOrder = new ConcurrentQueue<long>();
+        var activeForGame = 0;
+        var overlapDetected = 0;
+
+        var recordingProcessor = new DelegateCommandProcessor(async (cmd, ct) =>
+        {
+            if (Interlocked.Increment(ref activeForGame) > 1)
+            {
+                Interlocked.Exchange(ref overlapDetected, 1);
+            }
+
+            try
+            {
+                await Task.Delay(10, ct);
+                executedOrder.Enqueue(cmd.Sequence);
+                return CommandExecutionResult.Success(new ShipStateSnapshot([0, 0], [0, 0], "0 / 8", true, cmd.Sequence));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref activeForGame);
+            }
+        });
+
+        using var factory = new CustomConfigServerFactory(
+            new Dictionary<string, string?>
+            {
+                ["Server:Workers:WorkerCount"] = "4",
+                ["Server:RateLimit:BurstCapacity"] = "100",
+                ["Server:RateLimit:RefillPerSecond"] = "100"
+            },
+            services =>
+            {
+                services.RemoveAll<ICommandProcessor>();
+                services.AddSingleton<ICommandProcessor>(recordingProcessor);
+            });
+        using var client = factory.CreateClient();
+
+        var accepted = new List<CommandAcceptedResponse>();
+        for (var i = 0; i < 8; i++)
+        {
+            accepted.Add(await PostCommandAsync(client, "player1", "match-42", "NoOp", new { }));
+        }
+
+        foreach (var item in accepted)
+        {
+            var status = await WaitForTerminalStatusAsync(client, item.CommandId);
+            Assert.Equal("succeeded", status.Status);
+        }
+
+        Assert.Equal(0, Volatile.Read(ref overlapDetected));
+        Assert.Equal(accepted.Select(a => a.Ack).ToArray(), executedOrder.ToArray());
+    }
+
+    [Fact]
+    public async Task FailingCommandDoesNotStopWorkerFromProcessingSubsequentCommands()
+    {
+        var faultInjectingProcessor = new DelegateCommandProcessor((cmd, _) =>
+        {
+            if (cmd.Envelope.Command.Type == "Explode")
+            {
+                throw new InvalidOperationException("SECRET_STACK_DETAIL_DO_NOT_EXPOSE");
+            }
+
+            if (cmd.Envelope.Command.Type == "Unsupported")
+            {
+                return ValueTask.FromResult(CommandExecutionResult.Failure("Unsupported command type 'Unsupported'."));
+            }
+
+            return ValueTask.FromResult(CommandExecutionResult.Success(new ShipStateSnapshot([1, 2], [0, 0], "0 / 8", true, cmd.Sequence)));
+        });
+
+        using var factory = new CustomConfigServerFactory(
+            new Dictionary<string, string?>
+            {
+                ["Server:Workers:WorkerCount"] = "2",
+                ["Server:RateLimit:BurstCapacity"] = "100",
+                ["Server:RateLimit:RefillPerSecond"] = "100"
+            },
+            services =>
+            {
+                services.RemoveAll<ICommandProcessor>();
+                services.AddSingleton<ICommandProcessor>(faultInjectingProcessor);
+            });
+        using var client = factory.CreateClient();
+
+        var exploding = await PostCommandAsync(client, "player1", "match-42", "Explode", new { });
+        var unsupported = await PostCommandAsync(client, "player1", "match-42", "Unsupported", new { });
+        var healthy = await PostCommandAsync(client, "player1", "match-42", "Move", new { });
+
+        var explodingStatus = await WaitForTerminalStatusAsync(client, exploding.CommandId);
+        var unsupportedStatus = await WaitForTerminalStatusAsync(client, unsupported.CommandId);
+        var healthyStatus = await WaitForTerminalStatusAsync(client, healthy.CommandId);
+
+        Assert.Equal("failed", explodingStatus.Status);
+        Assert.DoesNotContain("SECRET_STACK_DETAIL", explodingStatus.Error ?? string.Empty);
+
+        Assert.Equal("failed", unsupportedStatus.Status);
+        Assert.Contains("Unsupported", unsupportedStatus.Error ?? string.Empty);
+
+        Assert.Equal("succeeded", healthyStatus.Status);
+        Assert.NotNull(healthyStatus.Result);
+        Assert.Equal(new[] { 1, 2 }, healthyStatus.Result.Position);
+    }
+
+    [Fact]
+    public async Task UnsupportedDomainCommandMarksStatusFailedAndKeepsGameHealthy()
+    {
+        using var factory = new CustomConfigServerFactory(new Dictionary<string, string?>
+        {
+            ["Server:Workers:WorkerCount"] = "2",
+            ["Server:RateLimit:BurstCapacity"] = "100",
+            ["Server:RateLimit:RefillPerSecond"] = "100"
+        });
+        using var client = factory.CreateClient();
+
+        var bad = await PostCommandAsync(client, "player1", "match-42", "Teleport", new { });
+        var good = await PostCommandAsync(client, "player1", "match-42", "Move", new { dx = 5, dy = 7 });
+
+        var badStatus = await WaitForTerminalStatusAsync(client, bad.CommandId);
+        var goodStatus = await WaitForTerminalStatusAsync(client, good.CommandId);
+
+        Assert.Equal("failed", badStatus.Status);
+        Assert.Contains("Unsupported command type", badStatus.Error ?? string.Empty);
+
+        Assert.Equal("succeeded", goodStatus.Status);
+        Assert.Equal(new[] { 5, 7 }, goodStatus.Result?.Position);
+    }
+
+    [Fact]
+    public async Task CustomCommandHandlerCanBeRegisteredWithoutModifyingProcessor()
+    {
+        using var factory = new CustomConfigServerFactory(
+            new Dictionary<string, string?>
+            {
+                ["Server:Workers:WorkerCount"] = "2",
+                ["Server:RateLimit:BurstCapacity"] = "100",
+                ["Server:RateLimit:RefillPerSecond"] = "100"
+            },
+            services =>
+            {
+                services.AddSingleton<IGameCommandHandler, BoostCommandHandler>();
+            });
+        using var client = factory.CreateClient();
+
+        var accepted = await PostCommandAsync(client, "player1", "match-42", "Boost", new { });
+        var status = await WaitForTerminalStatusAsync(client, accepted.CommandId);
+
+        Assert.Equal("succeeded", status.Status);
+        Assert.NotNull(status.Result);
+        Assert.Equal(new[] { 10, 0 }, status.Result.Velocity);
+        Assert.Equal(new[] { 10, 0 }, status.Result.Position);
+    }
+
+    [Fact]
+    public void DuplicateCommandHandlerRegistrationThrowsAtConstruction()
+    {
+        var registry = new InMemoryGameRegistry(new SpaceBattle.Server.Configuration.SimulationOptions());
+        IGameCommandHandler[] duplicateHandlers =
+        [
+            new BoostCommandHandler(),
+            new BoostCommandHandler()
+        ];
+
+        Assert.Throws<InvalidOperationException>(() => new GameCommandProcessor(registry, duplicateHandlers));
+    }
+
+    private sealed class BoostCommandHandler : IGameCommandHandler
+    {
+        public string CommandType => "Boost";
+
+        public bool TryCreateCommand(
+            GameSession session,
+            PlayerShip ship,
+            CommandPayload payload,
+            out SpaceBattle.Lib.ICommand? command,
+            out string? error)
+        {
+            error = null;
+            var move = new MoveCommand(ship);
+            command = new DelegateCommand(() =>
+            {
+                ship.Velocity = new Vector(10, 0);
+                move.Execute();
+            });
+            return true;
+        }
+    }
+
+    private static async Task<CommandAcceptedResponse> PostCommandAsync(
+        HttpClient client,
+        string username,
+        string gameId,
+        string type,
+        object args)
+    {
+        var response = await client.PostAsJsonAsync("/command", new
+        {
+            username,
+            game_id = gameId,
+            command = new { type, args }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<CommandAcceptedResponse>();
+        Assert.NotNull(payload);
+        return payload;
+    }
+
+    private static async Task<CommandStatusResponse> WaitForTerminalStatusAsync(HttpClient client, string commandId)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var status = await client.GetFromJsonAsync<CommandStatusResponse>($"/commands/{commandId}");
+            if (status is not null && status.Status is not ("queued" or "running"))
+                return status;
+
+            await Task.Delay(15);
+        }
+
+        throw new TimeoutException($"Command '{commandId}' did not reach terminal state within timeout.");
+    }
+
+    private sealed class DelegateCommandProcessor(
+        Func<QueuedCommand, CancellationToken, ValueTask<CommandExecutionResult>> handler) : ICommandProcessor
+    {
+        public ValueTask<CommandExecutionResult> ProcessAsync(QueuedCommand command, CancellationToken cancellationToken) =>
+            handler(command, cancellationToken);
+    }
+}

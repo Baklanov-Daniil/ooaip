@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpaceBattle Server — Live AI Battle Arena</title>
+  <style>
+    :root {
+      --bg: #070b16;
+      --panel: #0f162c;
+      --panel-2: #162040;
+      --border: #253463;
+      --text: #eaf0ff;
+      --muted: #8ea2cf;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --green: #22c55e;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at 20% 0%, #152148 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: rgba(12, 18, 38, 0.94);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.4px;
+    }
+
+    .status-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 10px var(--red);
+      transition: all 0.2s;
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .status-dot.warn { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+
+    .metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .pill strong { color: var(--text); }
+
+    .url-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .url-bar input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-family: var(--mono);
+      font-size: 12px;
+      width: 195px;
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(460px, 1.45fr) minmax(350px, 1fr);
+      gap: 14px;
+      padding: 14px 18px 18px;
+    }
+    @media (max-width: 1080px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(22, 32, 64, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+    }
+
+    .arena-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 520px;
+      background: #040711;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud-top {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+
+    .fighter-card {
+      background: rgba(8, 13, 28, 0.85);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--cyan);
+      border-radius: 10px;
+      padding: 9px 12px;
+      min-width: 215px;
+      backdrop-filter: blur(6px);
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .fighter-card.p2 { border-top-color: var(--amber); }
+
+    .fighter-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      margin-bottom: 6px;
+      font-size: 12.5px;
+    }
+
+    .hp-bar {
+      height: 8px;
+      background: #1b2547;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 6px;
+    }
+    .hp-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      transition: width 0.15s ease-out;
+    }
+    .fighter-card.p2 .hp-fill {
+      background: linear-gradient(90deg, #d97706, #fbbf24);
+    }
+
+    .victory-banner {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(4, 7, 17, 0.65);
+      backdrop-filter: blur(4px);
+    }
+    .victory-banner.show { display: flex; }
+    .victory-box {
+      background: var(--panel);
+      border: 2px solid var(--cyan);
+      border-radius: 16px;
+      padding: 24px 34px;
+      text-align: center;
+      box-shadow: 0 0 40px rgba(56, 189, 248, 0.25);
+    }
+    .victory-box h2 { margin: 0 0 8px; font-size: 24px; }
+    .victory-box p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+
+    .right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ai-cta-row {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1fr;
+      gap: 8px;
+    }
+
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    input[type="text"], input[type="number"], select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.06s, background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #203060; border-color: #3f5aa8; }
+    button:active { transform: scale(0.98); }
+    button.small { padding: 5px 9px; font-size: 11.5px; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    button.battle {
+      background: linear-gradient(135deg, #0284c7, #7c3aed);
+      border-color: #818cf8;
+      color: #fff;
+      font-weight: 700;
+    }
+    button.battle:hover { filter: brightness(1.1); }
+    button.success { background: #15803d; border-color: #22c55e; color: #fff; }
+    button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+    button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
+
+    .log-list {
+      max-height: 235px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .log-item {
+      padding: 7px 12px;
+      border-bottom: 1px solid rgba(37, 52, 99, 0.55);
+      cursor: pointer;
+    }
+    .log-item:hover { background: rgba(56, 189, 248, 0.07); }
+    .log-item.selected { background: rgba(56, 189, 248, 0.14); }
+    .log-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+    .log-sub { margin-top: 3px; color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .b-ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .b-p1 { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .b-p2 { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .b-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .b-part { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
+
+    pre.inspector {
+      margin: 0;
+      padding: 10px 12px;
+      background: #040711;
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #cbd5e1;
+      max-height: 135px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="status-dot"></span>
+      <span>SpaceBattle.Server — Live AI Battle Arena</span>
+    </div>
+
+    <div class="metrics">
+      <div class="pill">Ready: <strong id="mReady">—</strong></div>
+      <div class="pill">Workers: <strong id="mWorkers">—</strong></div>
+      <div class="pill">Tick: <strong id="mTick">0</strong></div>
+      <div class="pill">AutoTick: <strong id="mAutoTick">off</strong></div>
+      <div class="pill">AI Loop: <strong id="mAi">idle</strong></div>
+    </div>
+
+    <div class="url-bar">
+      <input id="baseUrl" type="text" value="http://localhost:5080" />
+      <button class="small" onclick="checkHealth()">Ping</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Левая колонка: 2D Арена -->
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">2D Космическая арена (SpaceBattle.Lib Physics + CollisionMath)</span>
+        <div style="display:flex; gap:6px;">
+          <button class="small" onclick="resetArenaOnly(true)">Сброс + Тики</button>
+          <button class="small" onclick="toggleAutoTick()">Старт/Стоп Тики</button>
+          <button class="small" onclick="stepSingleTick()">+1 Тик</button>
+        </div>
+      </div>
+
+      <div class="arena-wrap">
+        <canvas id="arena"></canvas>
+
+        <div class="hud-top">
+          <div class="fighter-card p1" id="hudP1"></div>
+          <div class="fighter-card p2" id="hudP2"></div>
+        </div>
+
+        <div class="victory-banner" id="victoryBanner">
+          <div class="victory-box">
+            <h2 id="victoryTitle">Победа!</h2>
+            <p id="victorySub">Матч завершён.</p>
+            <button class="battle" onclick="startAiDuel()">Реванш 2 ИИ</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Правая колонка: ИИ-дуэль, ручное управление и лог -->
+    <div class="right-col">
+      <section class="card">
+        <div class="card-header">
+          <span class="card-title">Параллельный бой двух ИИ</span>
+          <span style="font-size:11px; color:var(--muted);">2 независимых async-клиента → POST /command</span>
+        </div>
+        <div class="body">
+          <div class="ai-cta-row">
+            <button class="battle" id="btnDuel" onclick="startAiDuel()">⚔️ Запустить дуэль 2 ИИ</button>
+            <button class="danger" onclick="stopAiDuel()">Стоп ИИ</button>
+            <button class="primary" onclick="sendSimultaneousDemo()">⚡ Параллельный залп</button>
+          </div>
+
+          <div class="row-2">
+            <label>
+              Игрок (ручное управление)
+              <select id="username">
+                <option value="player1">player1 (Alpha / циановый)</option>
+                <option value="player2">player2 (Omega / янтарный)</option>
+              </select>
+            </label>
+            <label>
+              Матч (game_id)
+              <input id="gameId" type="text" value="match-42" />
+            </label>
+          </div>
+
+          <div class="row-3">
+            <label>dx <input id="vx" type="number" value="2" /></label>
+            <label>dy <input id="vy" type="number" value="1" /></label>
+            <label>delta (/8) <input id="delta" type="number" value="1" /></label>
+          </div>
+
+          <div class="row-3">
+            <button class="success" onclick="sendCmd('Thrust', getVelArgs())">Thrust</button>
+            <button class="primary" onclick="sendCmd('Fire', {})">🔥 Fire</button>
+            <button class="danger" onclick="sendCmd('Stop', {})">Stop</button>
+            <button onclick="sendCmd('Rotate', { delta: Number(document.getElementById('delta').value) || 1 })">Rotate +</button>
+            <button onclick="sendCmd('Rotate', { delta: -(Number(document.getElementById('delta').value) || 1) })">Rotate -</button>
+            <button onclick="sendCmd('Move', getVelArgs())">Move</button>
+          </div>
+
+          <div class="card-title" style="margin-top:2px;">Проверка защит сервера</div>
+          <div class="row-3">
+            <button class="warn" onclick="runBurstTest()">Burst ×7 (429)</button>
+            <button onclick="runPreset('strict_json')">JSON (400)</button>
+            <button onclick="runPreset('outsider')">Чужой (403)</button>
+            <button onclick="runPreset('missing_game')">Нет игры (404)</button>
+            <button onclick="testWrongMethod()">GET (405)</button>
+            <button onclick="sendCmd('Teleport', {})">Unknown Cmd</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" style="flex:1;">
+        <div class="card-header">
+          <span class="card-title">Живой журнал HTTP / Worker событий</span>
+          <button class="small" onclick="clearLogs()">Очистить</button>
+        </div>
+        <div id="logList" class="log-list"></div>
+        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ» или «⚡ Параллельный залп», чтобы увидеть одновременную работу двух кораблей.</pre>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const baseUrlInput = document.getElementById('baseUrl');
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      baseUrlInput.value = window.location.origin;
+    }
+
+    const appState = {
+      snapshot: null,
+      prevSnapshot: null,
+      snapshotReceivedAt: performance.now(),
+      tickIntervalMs: 120,
+      trails: { player1: [], player2: [] },
+      particles: [],
+      shockwaves: [],
+      seenEvents: new Set(),
+      logs: [],
+      selectedLogId: null,
+      aiRunning: false,
+      aiAbort: null
+    };
+
+    function apiBase() {
+      return baseUrlInput.value.trim().replace(/\/+$/, '');
+    }
+
+    function currentGameId() {
+      return document.getElementById('gameId').value.trim() || 'match-42';
+    }
+
+    function getVelArgs() {
+      return {
+        velocity: [
+          parseInt(document.getElementById('vx').value, 10) || 0,
+          parseInt(document.getElementById('vy').value, 10) || 0
+        ]
+      };
+    }
+
+    function parseAngleRad(angleStr) {
+      if (!angleStr) return 0;
+      const parts = angleStr.split('/').map(s => Number(s.trim()));
+      if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1]) || parts[1] === 0) return 0;
+      return (parts[0] / parts[1]) * Math.PI * 2;
+    }
+
+    function angleStepsFromStr(angleStr) {
+      const rad = parseAngleRad(angleStr);
+      let step = Math.round((rad / (Math.PI * 2)) * 8) % 8;
+      if (step < 0) step += 8;
+      return step;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function addLog(entry) {
+      entry.id = `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+      entry.time = new Date().toLocaleTimeString();
+      appState.logs.unshift(entry);
+      if (appState.logs.length > 70) appState.logs.pop();
+      if (!appState.selectedLogId) appState.selectedLogId = entry.id;
+      renderLogs();
+      return entry;
+    }
+
+    function renderLogs() {
+      const list = document.getElementById('logList');
+      list.innerHTML = '';
+      for (const item of appState.logs) {
+        const div = document.createElement('div');
+        div.className = 'log-item' + (item.id === appState.selectedLogId ? ' selected' : '');
+        div.onclick = () => {
+          appState.selectedLogId = item.id;
+          renderLogs();
+        };
+
+        const actorBadge = item.actor === 'player1'
+          ? '<span class="badge b-p1">player1</span>'
+          : (item.actor === 'player2' ? '<span class="badge b-p2">player2</span>' : '');
+        const partBadge = item.routingHash !== undefined
+          ? `<span class="badge b-part">W#${item.routingHash}</span>`
+          : '';
+        const statusCls = (item.httpStatus === 202 || item.httpStatus === 200) ? 'b-ok' : 'b-err';
+
+        div.innerHTML = `
+          <div class="log-top">
+            <div>
+              <span class="badge ${statusCls}">HTTP ${item.httpStatus}</span>
+              ${actorBadge}
+              ${partBadge}
+              <strong style="margin-left:3px;">${escapeHtml(item.label)}</strong>
+            </div>
+            <span style="color:var(--muted);">${item.time}</span>
+          </div>
+          <div class="log-sub">
+            <span>${escapeHtml(item.summary || '')}</span>
+            <span>${item.ack !== undefined ? `ack #${item.ack}` : ''}</span>
+          </div>
+        `;
+        list.appendChild(div);
+      }
+
+      const sel = appState.logs.find(x => x.id === appState.selectedLogId);
+      if (sel) {
+        document.getElementById('inspector').textContent = JSON.stringify(sel.details, null, 2);
+      }
+    }
+
+    function clearLogs() {
+      appState.logs = [];
+      appState.selectedLogId = null;
+      renderLogs();
+      document.getElementById('inspector').textContent = 'Журнал очищен.';
+    }
+
+    async function checkHealth() {
+      const dot = document.getElementById('statusDot');
+      try {
+        const [h, r] = await Promise.all([
+          fetch(`${apiBase()}/health`),
+          fetch(`${apiBase()}/ready`)
+        ]);
+        const rj = await r.json().catch(() => ({}));
+        document.getElementById('mReady').textContent = rj.status || `HTTP ${r.status}`;
+        document.getElementById('mWorkers').textContent = rj.worker_count ?? '—';
+        dot.className = 'status-dot ' + (h.ok && r.ok ? 'ok' : 'warn');
+      } catch {
+        dot.className = 'status-dot';
+        document.getElementById('mReady').textContent = 'offline';
+      }
+    }
+
+    async function pollArenaState() {
+      try {
+        const res = await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}`);
+        if (!res.ok) return;
+        const snap = await res.json();
+
+        const isNewTick = !appState.snapshot || snap.tick !== appState.snapshot.tick || snap.version !== appState.snapshot.version;
+        if (isNewTick) {
+          appState.prevSnapshot = appState.snapshot;
+          appState.snapshot = snap;
+          appState.snapshotReceivedAt = performance.now();
+          processSnapshotVisuals(snap);
+        }
+
+        document.getElementById('mTick').textContent = snap.tick;
+        document.getElementById('mAutoTick').textContent = snap.auto_tick ? 'ON' : 'off';
+        updateHud(snap);
+
+        const banner = document.getElementById('victoryBanner');
+        if (snap.status === 'finished') {
+          document.getElementById('victoryTitle').textContent = snap.winner
+            ? `🏆 Победитель: ${snap.winner}`
+            : '🤝 Ничья';
+          document.getElementById('victorySub').textContent = `Матч завершён на тике #${snap.tick}`;
+          banner.classList.add('show');
+          if (appState.aiRunning) stopAiDuel();
+        } else {
+          banner.classList.remove('show');
+        }
+      } catch {
+        // Ignore transient network errors during poll
+      }
+    }
+
+    function processSnapshotVisuals(snap) {
+      for (const ship of snap.ships || []) {
+        if (!appState.trails[ship.username]) appState.trails[ship.username] = [];
+        const tr = appState.trails[ship.username];
+        const last = tr[tr.length - 1];
+        if (!last || last[0] !== ship.position[0] || last[1] !== ship.position[1]) {
+          tr.push([ship.position[0], ship.position[1]]);
+          if (tr.length > 35) tr.shift();
+        }
+        if (ship.is_alive && ship.is_active && (ship.velocity[0] !== 0 || ship.velocity[1] !== 0)) {
+          spawnParticles(ship.position[0], ship.position[1], ship.username === 'player1' ? '#38bdf8' : '#f59e0b', 3, 0.08);
+        }
+      }
+
+      for (const ev of snap.events || []) {
+        const key = `${ev.tick}:${ev.type}:${ev.actor}:${ev.target}:${ev.x}:${ev.y}:${ev.message}`;
+        if (appState.seenEvents.has(key)) continue;
+        appState.seenEvents.add(key);
+
+        if (ev.type === 'reset') {
+          appState.trails = { player1: [], player2: [] };
+        } else if (ev.type === 'hit') {
+          spawnExplosion(ev.x, ev.y, '#fb7185', 22, 1.4);
+          addLog({ httpStatus: 200, actor: ev.actor, label: `💥 HIT → ${ev.target}`, summary: ev.message, details: ev });
+        } else if (ev.type === 'destroyed') {
+          spawnExplosion(ev.x, ev.y, '#ef4444', 55, 2.8);
+          addLog({ httpStatus: 200, actor: ev.actor, label: `☠️ DESTROYED ${ev.target}`, summary: ev.message, details: ev });
+        } else if (ev.type === 'victory') {
+          addLog({ httpStatus: 200, actor: ev.actor, label: `🏆 VICTORY`, summary: ev.message, details: ev });
+        }
+      }
+    }
+
+    function updateHud(snap) {
+      const renderFighter = (ship, fallbackName, tag) => {
+        if (!ship) return `<div class="fighter-head"><span>${fallbackName}</span><span>—</span></div>`;
+        const pct = Math.max(0, Math.min(100, (ship.hp / ship.max_hp) * 100));
+        return `
+          <div class="fighter-head">
+            <span>${ship.username} <span style="color:var(--muted);font-weight:400;">(${tag})</span></span>
+            <span>${ship.hp}/${ship.max_hp} HP</span>
+          </div>
+          <div class="hp-bar"><div class="hp-fill" style="width:${pct}%"></div></div>
+          <div style="color:var(--muted);">
+            pos:(${ship.position[0]},${ship.position[1]}) vel:(${ship.velocity[0]},${ship.velocity[1]})
+          </div>
+          <div style="color:var(--muted);">
+            angle: ${ship.angle} &nbsp;|&nbsp; score: <strong style="color:var(--text);">${ship.score}</strong>
+          </div>
+        `;
+      };
+
+      const p1 = snap.ships?.find(s => s.username === 'player1') || snap.ships?.[0];
+      const p2 = snap.ships?.find(s => s.username === 'player2') || snap.ships?.[1];
+      document.getElementById('hudP1').innerHTML = renderFighter(p1, 'player1', 'Alpha');
+      document.getElementById('hudP2').innerHTML = renderFighter(p2, 'player2', 'Omega');
+    }
+
+    async function postCommand(username, type, args, silent = false) {
+      const payload = { username, game_id: currentGameId(), command: { type, args } };
+      try {
+        const res = await fetch(`${apiBase()}/command`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!silent || res.status !== 202) {
+          addLog({
+            httpStatus: res.status,
+            actor: username,
+            ack: data.ack,
+            routingHash: data.routing_hash,
+            label: `${type} ${JSON.stringify(args)}`,
+            summary: res.status === 202 ? `cmd=${data.command_id?.slice(0, 8)}…` : (data.error || 'Ошибка'),
+            details: { request: payload, httpStatus: res.status, response: data }
+          });
+        }
+        return { ok: res.ok, status: res.status, data };
+      } catch (err) {
+        addLog({ httpStatus: 'ERR', actor: username, label: type, summary: String(err), details: { error: String(err) } });
+        return { ok: false, status: 0, data: null };
+      }
+    }
+
+    async function sendCmd(type, args) {
+      const user = document.getElementById('username').value;
+      await postCommand(user, type, args, false);
+    }
+
+    async function resetArenaOnly(enableAutoTick) {
+      appState.seenEvents.clear();
+      appState.trails = { player1: [], player2: [] };
+      document.getElementById('victoryBanner').classList.remove('show');
+      await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_tick: enableAutoTick })
+      });
+      await new Promise(r => setTimeout(r, 80));
+      await pollArenaState();
+    }
+
+    async function toggleAutoTick() {
+      const enabled = !(appState.snapshot?.auto_tick);
+      const endpoint = enabled ? 'start' : 'stop';
+      await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}/simulation/${endpoint}`, { method: 'POST' });
+      await new Promise(r => setTimeout(r, 60));
+      await pollArenaState();
+    }
+
+    async function stepSingleTick() {
+      await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}/tick`, { method: 'POST' });
+      await new Promise(r => setTimeout(r, 60));
+      await pollArenaState();
+    }
+
+    // Демонстрация одновременных параллельных запросов от двух игроков
+    async function sendSimultaneousDemo() {
+      await resetArenaOnly(true);
+      await Promise.all([
+        postCommand('player1', 'Thrust', { velocity: [2, 2] }),
+        postCommand('player2', 'Thrust', { velocity: [-2, -1] }),
+        postCommand('player1', 'Fire', { direction: [3, 0] }),
+        postCommand('player2', 'Fire', { direction: [-3, 1] })
+      ]);
+    }
+
+    // === Два независимых параллельных ИИ-бота ===
+    async function startAiDuel() {
+      stopAiDuel();
+      await resetArenaOnly(true);
+
+      const abort = new AbortController();
+      appState.aiAbort = abort;
+      appState.aiRunning = true;
+      document.getElementById('mAi').textContent = '2 AI RUNNING';
+
+      // Запускаем двух независимых агентов ПАРАЛЛЕЛЬНО (Promise.all)
+      Promise.all([
+        runAiAgent('player1', 'aggressor', abort.signal),
+        runAiAgent('player2', 'flanker', abort.signal)
+      ]).finally(() => {
+        if (appState.aiAbort === abort) {
+          appState.aiRunning = false;
+          document.getElementById('mAi').textContent = 'idle';
+        }
+      });
+    }
+
+    function stopAiDuel() {
+      if (appState.aiAbort) {
+        appState.aiAbort.abort();
+        appState.aiAbort = null;
+      }
+      appState.aiRunning = false;
+      document.getElementById('mAi').textContent = 'idle';
+    }
+
+    async function runAiAgent(username, style, signal) {
+      let stepCounter = 0;
+      // Небольшой сдвиг фаз не нужен — боты действительно действуют параллельно
+      while (!signal.aborted) {
+        const snap = appState.snapshot;
+        if (snap && snap.status === 'finished') break;
+
+        if (snap && snap.ships && snap.ships.length >= 2) {
+          const me = snap.ships.find(s => s.username === username);
+          const enemy = snap.ships.find(s => s.username !== username);
+
+          if (me && enemy && me.is_alive && enemy.is_alive) {
+            stepCounter++;
+            const dx = enemy.position[0] - me.position[0];
+            const dy = enemy.position[1] - me.position[1];
+            const dist = Math.hypot(dx, dy) || 1;
+
+            // 1. Проверка угрозы от вражеских снарядов
+            const incoming = (snap.projectiles || []).find(p =>
+              p.owner !== username &&
+              Math.hypot(p.position[0] - me.position[0], p.position[1] - me.position[1]) < 9
+            );
+
+            // 2. Вычисляем желаемый вектор скорости
+            let vx, vy;
+            if (incoming) {
+              // Перпендикулярное уклонение от снаряда
+              vx = Math.sign(-incoming.velocity[1] || 1) * 2;
+              vy = Math.sign(incoming.velocity[0] || 1) * 2;
+            } else if (style === 'aggressor') {
+              // Агрессор сближается по дуге и держит дистанцию ~8-12
+              const approach = dist > 10 ? 1 : (dist < 6 ? -1 : 0);
+              const strafeSign = (Math.floor(stepCounter / 5) % 2 === 0) ? 1 : -1;
+              vx = Math.round((dx / dist) * 2 * approach + (-dy / dist) * strafeSign * 1.5);
+              vy = Math.round((dy / dist) * 2 * approach + (dx / dist) * strafeSign * 1.5);
+            } else {
+              // Фланкер маневрирует перпендикулярно и постоянно меняет высоту
+              const strafeSign = (Math.floor(stepCounter / 4) % 2 === 0) ? -1 : 1;
+              const pull = dist > 14 ? 1 : (dist < 8 ? -1 : 0);
+              vx = Math.round((dx / dist) * pull + (-dy / dist) * strafeSign * 2);
+              vy = Math.round((dy / dist) * pull + (dx / dist) * strafeSign * 2);
+            }
+
+            vx = Math.max(-2, Math.min(2, vx));
+            vy = Math.max(-2, Math.min(2, vy));
+            if (vx === 0 && vy === 0) vy = style === 'aggressor' ? 1 : -1;
+
+            // 3. Поворот носа к цели (с упреждением)
+            const leadX = enemy.position[0] + enemy.velocity[0] * 2 - me.position[0];
+            const leadY = enemy.position[1] + enemy.velocity[1] * 2 - me.position[1];
+            const desiredAngle = Math.atan2(leadY, leadX);
+            let desiredStep = Math.round((desiredAngle / (Math.PI * 2)) * 8) % 8;
+            if (desiredStep < 0) desiredStep += 8;
+            const curStep = angleStepsFromStr(me.angle);
+            let diff = (desiredStep - curStep + 8) % 8;
+            if (diff > 4) diff -= 8;
+
+            // Отправляем тактические команды (соблюдая rate limit ~4 cmd/sec)
+            const actions = [];
+            if (me.velocity[0] !== vx || me.velocity[1] !== vy) {
+              actions.push(postCommand(username, 'Thrust', { velocity: [vx, vy] }, false));
+            }
+            if (diff !== 0) {
+              actions.push(postCommand(username, 'Rotate', { delta: diff }, true));
+            }
+            if (stepCounter % 2 === 0) {
+              actions.push(postCommand(username, 'Fire', {
+                direction: [Math.round(leadX * 10), Math.round(leadY * 10)]
+              }, false));
+            }
+
+            if (actions.length > 0) {
+              await Promise.all(actions);
+            }
+          }
+        }
+
+        await new Promise(r => setTimeout(r, 480));
+      }
+    }
+
+    // === Кнопки проверки защит сервера ===
+    const presets = {
+      strict_json: {
+        label: 'Strict JSON (400)',
+        body: JSON.stringify({ username: 'player1', game_id: 'match-42', command: { type: 'Start', args: {} }, extra: 1 })
+      },
+      outsider: {
+        label: 'Чужой игрок (403)',
+        body: JSON.stringify({ username: 'outsider', game_id: 'match-42', command: { type: 'Start', args: {} } })
+      },
+      missing_game: {
+        label: 'Нет игры (404)',
+        body: JSON.stringify({ username: 'player1', game_id: 'missing-game', command: { type: 'Start', args: {} } })
+      }
+    };
+
+    async function runPreset(key) {
+      const p = presets[key];
+      const res = await fetch(`${apiBase()}/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: p.body
+      });
+      const data = await res.json().catch(() => ({}));
+      addLog({ httpStatus: res.status, label: p.label, summary: data.error || '', details: { httpStatus: res.status, response: data } });
+    }
+
+    async function testWrongMethod() {
+      const res = await fetch(`${apiBase()}/command`, { method: 'GET' });
+      const data = await res.json().catch(() => ({}));
+      addLog({ httpStatus: res.status, label: 'GET /command (405)', summary: `Allow: ${res.headers.get('Allow')}`, details: { httpStatus: res.status, response: data } });
+    }
+
+    async function runBurstTest() {
+      const u = document.getElementById('username').value;
+      const tasks = [];
+      for (let i = 0; i < 7; i++) {
+        tasks.push(postCommand(u, 'NoOp', {}, false));
+      }
+      await Promise.all(tasks);
+    }
+
+    // === Эффекты и 60 FPS рендер арены ===
+    function spawnParticles(gx, gy, color, count, speed) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const v = (0.3 + Math.random()) * speed;
+        appState.particles.push({
+          x: gx, y: gy,
+          vx: Math.cos(a) * v,
+          vy: Math.sin(a) * v,
+          life: 1.0,
+          decay: 0.03 + Math.random() * 0.03,
+          color,
+          size: 1.5 + Math.random() * 2.5
+        });
+      }
+    }
+
+    function spawnExplosion(gx, gy, color, count, radius) {
+      spawnParticles(gx, gy, color, count, 0.25);
+      spawnParticles(gx, gy, '#fde047', Math.floor(count / 2), 0.18);
+      appState.shockwaves.push({ x: gx, y: gy, r: 0.2, maxR: radius, life: 1.0, color });
+    }
+
+    const canvas = document.getElementById('arena');
+    const ctx = canvas.getContext('2d');
+    const stars = Array.from({ length: 110 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      r: Math.random() * 1.5 + 0.3,
+      a: Math.random() * 0.6 + 0.15
+    }));
+
+    function resizeCanvas() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    function drawFrame() {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+
+      // Звёздный фон
+      for (const st of stars) {
+        ctx.fillStyle = `rgba(210, 228, 255, ${st.a})`;
+        ctx.beginPath();
+        ctx.arc(st.x * w, st.y * h, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const snap = appState.snapshot;
+      const halfW = snap?.arena?.half_width || 22;
+      const halfH = snap?.arena?.half_height || 14;
+      const pad = 34;
+      const scale = Math.min((w - pad * 2) / (halfW * 2), (h - pad * 2) / (halfH * 2));
+      const cx = w / 2;
+      const cy = h / 2;
+      const toScreen = (gx, gy) => [cx + gx * scale, cy - gy * scale];
+
+      // Рамка арены
+      const [left, top] = toScreen(-halfW, halfH);
+      const [right, bottom] = toScreen(halfW, -halfH);
+      ctx.fillStyle = 'rgba(10, 17, 36, 0.55)';
+      ctx.fillRect(left, top, right - left, bottom - top);
+
+      // Сетка внутри арены
+      ctx.strokeStyle = 'rgba(37, 52, 99, 0.38)';
+      ctx.lineWidth = 1;
+      for (let gx = -halfW; gx <= halfW; gx += 2) {
+        const [sx] = toScreen(gx, 0);
+        ctx.beginPath(); ctx.moveTo(sx, top); ctx.lineTo(sx, bottom); ctx.stroke();
+      }
+      for (let gy = -halfH; gy <= halfH; gy += 2) {
+        const [, sy] = toScreen(0, gy);
+        ctx.beginPath(); ctx.moveTo(left, sy); ctx.lineTo(right, sy); ctx.stroke();
+      }
+
+      // Граница поля
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(left, top, right - left, bottom - top);
+
+      // Интерполяция между прошлым и текущим тиком
+      const alpha = Math.min(1, (performance.now() - appState.snapshotReceivedAt) / appState.tickIntervalMs);
+
+      if (snap) {
+        // Следы кораблей
+        for (const ship of snap.ships || []) {
+          const color = ship.username === 'player1' ? '#38bdf8' : '#f59e0b';
+          const tr = appState.trails[ship.username] || [];
+          if (tr.length > 1) {
+            ctx.strokeStyle = color + '44';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            tr.forEach((pt, idx) => {
+              const [sx, sy] = toScreen(pt[0], pt[1]);
+              if (idx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.stroke();
+          }
+        }
+
+        // Снаряды (торпеды)
+        for (const proj of snap.projectiles || []) {
+          const prevProj = appState.prevSnapshot?.projectiles?.find(p => p.id === proj.id);
+          const gx = prevProj ? prevProj.position[0] + (proj.position[0] - prevProj.position[0]) * alpha : proj.position[0];
+          const gy = prevProj ? prevProj.position[1] + (proj.position[1] - prevProj.position[1]) * alpha : proj.position[1];
+          const [sx, sy] = toScreen(gx, gy);
+          const color = proj.owner === 'player1' ? '#7dd3fc' : '#fde047';
+
+          // Шлейф торпеды
+          const [tx, ty] = toScreen(gx - proj.velocity[0] * 0.55, gy - proj.velocity[1] * 0.55);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(sx, sy);
+          ctx.stroke();
+
+          ctx.save();
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 12;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Корабли
+        for (const ship of snap.ships || []) {
+          const prevShip = appState.prevSnapshot?.ships?.find(s => s.username === ship.username);
+          const gx = prevShip ? prevShip.position[0] + (ship.position[0] - prevShip.position[0]) * alpha : ship.position[0];
+          const gy = prevShip ? prevShip.position[1] + (ship.position[1] - prevShip.position[1]) * alpha : ship.position[1];
+          const [sx, sy] = toScreen(gx, gy);
+          const color = ship.username === 'player1' ? '#38bdf8' : '#f59e0b';
+
+          if (!ship.is_alive) {
+            // Обломки уничтоженного корабля
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(sx - 9, sy - 9); ctx.lineTo(sx + 9, sy + 9);
+            ctx.moveTo(sx + 9, sy - 9); ctx.lineTo(sx - 9, sy + 9);
+            ctx.stroke();
+            continue;
+          }
+
+          // Ореол щита
+          ctx.fillStyle = color + '22';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 18, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Вектор скорости
+          if (ship.velocity[0] !== 0 || ship.velocity[1] !== 0) {
+            const [vx, vy] = toScreen(gx + ship.velocity[0], gy + ship.velocity[1]);
+            ctx.strokeStyle = color + '88';
+            ctx.setLineDash([3, 3]);
+            ctx.lineWidth = 1.3;
+            ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(vx, vy); ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // Корпус корабля
+          const rad = parseAngleRad(ship.angle);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(-rad);
+          ctx.shadowColor = color;
+          ctx.shadowBlur = 14;
+          ctx.fillStyle = color;
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(15, 0);
+          ctx.lineTo(-10, -9);
+          ctx.lineTo(-6, 0);
+          ctx.lineTo(-10, 9);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          // Мини-полоска HP над кораблём
+          const barW = 34;
+          const pct = Math.max(0, ship.hp / ship.max_hp);
+          ctx.fillStyle = 'rgba(0,0,0,0.6)';
+          ctx.fillRect(sx - barW / 2, sy - 24, barW, 5);
+          ctx.fillStyle = pct > 0.4 ? color : '#ef4444';
+          ctx.fillRect(sx - barW / 2, sy - 24, barW * pct, 5);
+
+          ctx.fillStyle = '#eaf0ff';
+          ctx.font = 'bold 10.5px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(ship.username, sx, sy - 28);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      // Ударные волны взрывов
+      for (let i = appState.shockwaves.length - 1; i >= 0; i--) {
+        const sw = appState.shockwaves[i];
+        sw.r += (sw.maxR - sw.r) * 0.14;
+        sw.life -= 0.045;
+        if (sw.life <= 0) {
+          appState.shockwaves.splice(i, 1);
+          continue;
+        }
+        const [sx, sy] = toScreen(sw.x, sw.y);
+        ctx.strokeStyle = sw.color;
+        ctx.globalAlpha = Math.max(0, sw.life);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sw.r * scale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // Частицы двигателей и взрывов
+      for (let i = appState.particles.length - 1; i >= 0; i--) {
+        const p = appState.particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= p.decay;
+        if (p.life <= 0) {
+          appState.particles.splice(i, 1);
+          continue;
+        }
+        const [sx, sy] = toScreen(p.x, p.y);
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(sx, sy, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      requestAnimationFrame(drawFrame);
+    }
+
+    checkHealth();
+    pollArenaState();
+    setInterval(checkHealth, 3000);
+    setInterval(pollArenaState, 110);
+    requestAnimationFrame(drawFrame);
+  </script>
+</body>
+</html>
