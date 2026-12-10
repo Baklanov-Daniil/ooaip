@@ -19,7 +19,6 @@
 - `GET /commands/{commandId}` — получение статуса и результата выполнения команды;
 - `GET /health` — liveness-проверка процесса;
 - `GET /ready` — readiness-проверка (активность worker-ов и открытость очереди).
-- `GET /admin/queues` — read-only проекция очередей, worker-ов и игр для локальной административной панели. Endpoint не изменяет игровое состояние; production authentication/control-plane separation остаются отдельной задачей.
 
 ## Где смотреть реализацию
 

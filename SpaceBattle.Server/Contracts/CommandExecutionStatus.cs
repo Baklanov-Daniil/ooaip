@@ -14,7 +14,10 @@ public sealed record ShipStateSnapshot(
     int[] Velocity,
     string Angle,
     bool IsActive,
-    long GameVersion);
+    long GameVersion,
+    string? ShipId = null,
+    int? Fuel = null,
+    int? MaxFuel = null);
 
 public sealed record CommandExecutionResult(
     bool Succeeded,

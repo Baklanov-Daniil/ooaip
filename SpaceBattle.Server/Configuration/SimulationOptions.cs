@@ -10,4 +10,7 @@ public sealed class SimulationOptions
     public int ProjectileSpeed { get; set; } = 3;
     public int ProjectileTtlTicks { get; set; } = 20;
     public int FireCooldownTicks { get; set; } = 3;
+
+    /// <summary>Damage applied to each ship on a ship-to-ship collision tick (0 disables damage).</summary>
+    public int ShipCollisionDamage { get; set; } = 10;
 }

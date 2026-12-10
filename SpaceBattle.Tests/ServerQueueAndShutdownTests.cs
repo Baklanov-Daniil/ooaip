@@ -193,6 +193,7 @@ public sealed class ServerQueueAndShutdownTests
             processor,
             statusStore,
             readiness,
+            new WorkerDiagnosticsState(TimeProvider.System),
             options,
             TimeProvider.System,
             NullLogger<CommandWorkerService>.Instance);
@@ -262,12 +263,17 @@ public sealed class ServerQueueAndShutdownTests
             processor,
             statusStore,
             readiness,
+            new WorkerDiagnosticsState(TimeProvider.System),
             options,
             TimeProvider.System,
             NullLogger<CommandWorkerService>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
-        Assert.True(readiness.WorkersRunning);
+
+        // .NET 10 BackgroundService.StartAsync dispatches ExecuteAsync via Task.Run, so the
+        // readiness flag is set asynchronously after StartAsync returns — wait for the signal
+        // instead of assuming a synchronous start (which .NET 8/9 guaranteed).
+        await WaitUntilTrueAsync(() => readiness.WorkersRunning, "workers to report running");
         Assert.True(queue.IsAccepting);
 
         var commands = Enumerable.Range(1, 3)
@@ -323,6 +329,7 @@ public sealed class ServerQueueAndShutdownTests
             processor,
             statusStore,
             readiness,
+            new WorkerDiagnosticsState(TimeProvider.System),
             options,
             TimeProvider.System,
             NullLogger<CommandWorkerService>.Instance);
@@ -376,6 +383,25 @@ public sealed class ServerQueueAndShutdownTests
         }
 
         throw new TimeoutException($"Command '{commandId}' did not transition to {expected}.");
+    }
+
+    /// <summary>
+    /// Waits until the condition becomes true. Needed because .NET 10 BackgroundService
+    /// runs ExecuteAsync on the thread pool (Task.Run), so startup side effects (e.g. readiness
+    /// flags) are observable only asynchronously after StartAsync returns.
+    /// </summary>
+    private static async Task WaitUntilTrueAsync(Func<bool> condition, string description)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (condition())
+                return;
+
+            await Task.Delay(15);
+        }
+
+        throw new TimeoutException($"Timed out waiting for {description}.");
     }
 
     private sealed class DelegateCommandProcessor(

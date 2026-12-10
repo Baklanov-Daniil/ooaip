@@ -85,6 +85,31 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
         return true;
     }
 
+    public bool TryParseOptionalShipId(JsonElement args, out string? shipId, out string? error)
+    {
+        shipId = null;
+        error = null;
+
+        if (args.ValueKind != JsonValueKind.Object)
+        {
+            error = "Command args must be a JSON object.";
+            return false;
+        }
+
+        if (!args.TryGetProperty("ship_id", out var shipIdElement))
+            return true;
+
+        if (shipIdElement.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(shipIdElement.GetString()))
+        {
+            error = "Argument 'ship_id' must be a non-empty string.";
+            return false;
+        }
+
+        shipId = shipIdElement.GetString()!.Trim();
+        return true;
+    }
+
     private static bool TryParseInt2Array(JsonElement element, string name, out Vector? vector, out string? error)
     {
         vector = null;

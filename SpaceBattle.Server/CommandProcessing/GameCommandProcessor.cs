@@ -12,6 +12,7 @@ namespace SpaceBattle.Server.CommandProcessing;
 public sealed class GameCommandProcessor : ICommandProcessor
 {
     private readonly IGameSessionReader _games;
+    private readonly ICommandArgumentParser _argumentParser;
     private readonly IReadOnlyDictionary<string, IGameCommandHandler> _playerHandlers;
     private readonly IReadOnlyDictionary<string, ISystemCommandHandler> _systemHandlers;
 
@@ -19,12 +20,15 @@ public sealed class GameCommandProcessor : ICommandProcessor
     public GameCommandProcessor(
         IGameSessionReader games,
         IEnumerable<IGameCommandHandler> playerHandlers,
+        ICommandArgumentParser argumentParser,
         IEnumerable<ISystemCommandHandler>? systemHandlers = null)
     {
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(playerHandlers);
+        ArgumentNullException.ThrowIfNull(argumentParser);
 
         _games = games;
+        _argumentParser = argumentParser;
         _playerHandlers = BuildHandlerMap(playerHandlers, static h => h.CommandType);
         _systemHandlers = BuildHandlerMap(systemHandlers ?? [], static h => h.CommandType);
     }
@@ -54,8 +58,18 @@ public sealed class GameCommandProcessor : ICommandProcessor
             return ValueTask.FromResult(CommandExecutionResult.Failure($"Unsupported command type '{envelope.Command.Type}'."));
         }
 
-        var ship = session.GetShip(envelope.Username, envelope.ShipId);
-        if (!handler.TryCreateCommand(session, ship, envelope.Command, out var domainCommand, out var validationError))
+        // Fleet routing: an explicit ship_id addresses that specific ship, otherwise the default ship.
+        if (!_argumentParser.TryParseOptionalShipId(envelope.Command.Args, out var shipId, out var parseError))
+        {
+            return ValueTask.FromResult(CommandExecutionResult.Failure(parseError ?? "Invalid ship_id argument."));
+        }
+
+        if (!session.TryResolveShip(envelope.Username, shipId, out var ship, out var resolveError))
+        {
+            return ValueTask.FromResult(CommandExecutionResult.Failure(resolveError ?? "Ship was not found."));
+        }
+
+        if (!handler.TryCreateCommand(session, ship!, envelope.Command, out var domainCommand, out var validationError))
         {
             return ValueTask.FromResult(CommandExecutionResult.Failure(validationError ?? "Invalid command arguments."));
         }
@@ -63,7 +77,7 @@ public sealed class GameCommandProcessor : ICommandProcessor
         domainCommand!.Execute();
         session.AdvanceVersion(command.Sequence);
 
-        return ValueTask.FromResult(CommandExecutionResult.Success(ship.ToSnapshot(session.Version)));
+        return ValueTask.FromResult(CommandExecutionResult.Success(ship!.ToSnapshot(session.Version)));
     }
 
     private CommandExecutionResult ProcessSystemCommand(GameSession session, CommandPayload payload)

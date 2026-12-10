@@ -8,6 +8,7 @@ public sealed record ArenaBoundsSnapshot(
 
 public sealed record ArenaShipSnapshot(
     [property: JsonPropertyName("username")] string Username,
+    [property: JsonPropertyName("ship_id")] string ShipId,
     [property: JsonPropertyName("position")] int[] Position,
     [property: JsonPropertyName("velocity")] int[] Velocity,
     [property: JsonPropertyName("angle")] string Angle,
@@ -15,7 +16,9 @@ public sealed record ArenaShipSnapshot(
     [property: JsonPropertyName("hp")] int Hp,
     [property: JsonPropertyName("max_hp")] int MaxHp,
     [property: JsonPropertyName("is_alive")] bool IsAlive,
-    [property: JsonPropertyName("score")] int Score);
+    [property: JsonPropertyName("score")] int Score,
+    [property: JsonPropertyName("fuel")] int? Fuel = null,
+    [property: JsonPropertyName("max_fuel")] int? MaxFuel = null);
 
 public sealed record ProjectileSnapshot(
     [property: JsonPropertyName("id")] string Id,
@@ -40,6 +43,7 @@ public sealed record GameStateSnapshot(
     [property: JsonPropertyName("tick")] long Tick,
     [property: JsonPropertyName("version")] long Version,
     [property: JsonPropertyName("auto_tick")] bool AutoTick,
+    [property: JsonPropertyName("fuel_enabled")] bool FuelEnabled,
     [property: JsonPropertyName("arena")] ArenaBoundsSnapshot Arena,
     [property: JsonPropertyName("ships")] IReadOnlyList<ArenaShipSnapshot> Ships,
     [property: JsonPropertyName("projectiles")] IReadOnlyList<ProjectileSnapshot> Projectiles,
@@ -49,7 +53,10 @@ public sealed record CreateGameRequest(
     [property: JsonPropertyName("game_id")] string? GameId,
     [property: JsonPropertyName("participants")] string[]? Participants,
     [property: JsonPropertyName("auto_tick")] bool AutoTick = false,
-    [property: JsonPropertyName("arena_spawn")] bool ArenaSpawn = true);
+    [property: JsonPropertyName("arena_spawn")] bool ArenaSpawn = true,
+    [property: JsonPropertyName("rules")] string? Rules = null,
+    [property: JsonPropertyName("fleet")] Dictionary<string, int>? Fleet = null,
+    [property: JsonPropertyName("fleet_size")] int? FleetSize = null);
 
 public sealed record ResetArenaRequest(
     [property: JsonPropertyName("auto_tick")] bool AutoTick = true);

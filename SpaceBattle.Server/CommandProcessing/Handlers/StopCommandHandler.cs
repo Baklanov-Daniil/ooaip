@@ -21,6 +21,7 @@ public sealed class StopCommandHandler : IGameCommandHandler
             ship.IsActive = false;
             ship.Velocity = new Vector(0, 0);
             ship.AngleSpeed = new Angle(0, 8);
+            ship.ClearIntents();
         });
         return true;
     }

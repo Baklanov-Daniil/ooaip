@@ -4,6 +4,11 @@ using SpaceBattle.Server.Games;
 
 namespace SpaceBattle.Server.CommandProcessing.Handlers;
 
+/// <summary>
+/// Move records a movement intent: velocity (clamped to CollisionMath.MAX_VEL) plus activation.
+/// The actual position change happens on the next tick inside GameSession.StepTick, together
+/// with arena bounds and collision checks, so manual control can never bypass game physics.
+/// </summary>
 public sealed class MoveCommandHandler(ICommandArgumentParser argumentParser) : IGameCommandHandler
 {
     public string CommandType => "Move";
@@ -15,6 +20,13 @@ public sealed class MoveCommandHandler(ICommandArgumentParser argumentParser) : 
         out SpaceBattle.Lib.ICommand? command,
         out string? error)
     {
+        if (!ship.IsAlive || session.Status != GameStatus.InProgress)
+        {
+            command = null;
+            error = "Ship is destroyed or match has already finished.";
+            return false;
+        }
+
         if (!argumentParser.TryParseOptionalVelocity(payload.Args, out var velocity, out error))
         {
             command = null;
@@ -23,14 +35,13 @@ public sealed class MoveCommandHandler(ICommandArgumentParser argumentParser) : 
 
         command = new DelegateCommand(() =>
         {
+            ship.IsActive = true;
             if (velocity is not null)
             {
-                ship.Velocity = velocity;
+                ship.Velocity = new Vector(
+                    Math.Clamp(velocity[0], -CollisionMath.MAX_VEL, CollisionMath.MAX_VEL),
+                    Math.Clamp(velocity[1], -CollisionMath.MAX_VEL, CollisionMath.MAX_VEL));
             }
-
-            // Move is an intent. Position changes are applied atomically by GameSession.StepTick,
-            // where arena bounds and ship-to-ship collisions are resolved for all ships together.
-            ship.IsActive = true;
         });
         return true;
     }

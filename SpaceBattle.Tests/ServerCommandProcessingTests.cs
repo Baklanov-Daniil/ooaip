@@ -22,31 +22,45 @@ public sealed class ServerCommandProcessingTests
         });
         using var client = factory.CreateClient();
 
-        // 1. Start with velocity [3, -2]
+        // Reset into deterministic battle positions (player1 at (-14, 0)), manual ticks only.
+        await ResetArenaAsync(client, autoTick: false);
+        var state0 = await client.GetFromJsonAsync<GameStateSnapshot>("/games/match-42");
+
+        // 1. Start with velocity [3, -2]: control state changes at once, position waits for a tick.
         var startAccepted = await PostCommandAsync(client, "player1", "match-42", "Start", new { velocity = new[] { 3, -2 } });
         var startStatus = await WaitForTerminalStatusAsync(client, startAccepted.CommandId);
         Assert.Equal("succeeded", startStatus.Status);
         Assert.NotNull(startStatus.Result);
         Assert.True(startStatus.Result.IsActive);
         Assert.Equal(new[] { 3, -2 }, startStatus.Result.Velocity);
-        Assert.Equal(new[] { 0, 0 }, startStatus.Result.Position);
+        Assert.Equal(state0!.Ships[0].Position, startStatus.Result.Position);
 
-        // 2. Move executes SpaceBattle.Lib.MoveCommand -> Position becomes [3, -2]
+        // 2. Move records a movement intent: the position still does not change before a tick.
         var moveAccepted = await PostCommandAsync(client, "player1", "match-42", "Move", new { });
         var moveStatus = await WaitForTerminalStatusAsync(client, moveAccepted.CommandId);
         Assert.Equal("succeeded", moveStatus.Status);
         Assert.NotNull(moveStatus.Result);
-        Assert.Equal(new[] { 3, -2 }, moveStatus.Result.Position);
-        Assert.Equal(2, moveStatus.Result.GameVersion);
+        Assert.Equal(state0.Ships[0].Position, moveStatus.Result.Position);
 
-        // 3. Rotate executes SpaceBattle.Lib.RotateCommand -> Angle updates by 2/8 -> 1/4
+        // 3. The first tick applies the movement intent: Position becomes [-11, -2].
+        await TickAsync(client);
+        var state1 = await client.GetFromJsonAsync<GameStateSnapshot>("/games/match-42");
+        var ship1 = Assert.Single(state1!.Ships, s => s.Username == "player1");
+        Assert.Equal(new[] { -11, -2 }, ship1.Position);
+
+        // 4. Rotate records a rotation intent; the second tick applies it: Angle 0/8 + 2/8 = 1/4.
         var rotateAccepted = await PostCommandAsync(client, "player1", "match-42", "Rotate", new { delta = 2 });
         var rotateStatus = await WaitForTerminalStatusAsync(client, rotateAccepted.CommandId);
         Assert.Equal("succeeded", rotateStatus.Status);
-        Assert.NotNull(rotateStatus.Result);
-        Assert.Equal("1 / 4", rotateStatus.Result.Angle);
 
-        // 4. Stop deactivates ship and resets velocity
+        await TickAsync(client);
+        var state2 = await client.GetFromJsonAsync<GameStateSnapshot>("/games/match-42");
+        var ship2 = Assert.Single(state2!.Ships, s => s.Username == "player1");
+        Assert.Equal("1 / 4", ship2.Angle);
+        // The ship kept moving with the same velocity on the second tick.
+        Assert.Equal(new[] { -8, -4 }, ship2.Position);
+
+        // 5. Stop deactivates ship and resets velocity immediately.
         var stopAccepted = await PostCommandAsync(client, "player1", "match-42", "Stop", new { });
         var stopStatus = await WaitForTerminalStatusAsync(client, stopAccepted.CommandId);
         Assert.Equal("succeeded", stopStatus.Status);
@@ -173,6 +187,9 @@ public sealed class ServerCommandProcessingTests
         });
         using var client = factory.CreateClient();
 
+        // Reset first so ships start at their spawn points instead of overlapping at (0,0).
+        await ResetArenaAsync(client, autoTick: false);
+
         var bad = await PostCommandAsync(client, "player1", "match-42", "Teleport", new { });
         var good = await PostCommandAsync(client, "player1", "match-42", "Move", new { dx = 5, dy = 7 });
 
@@ -182,8 +199,14 @@ public sealed class ServerCommandProcessingTests
         Assert.Equal("failed", badStatus.Status);
         Assert.Contains("Unsupported command type", badStatus.Error ?? string.Empty);
 
+        // Move is a movement intent now: it succeeds but the position changes only on the tick.
+        // The velocity is clamped to the physical CollisionMath.MAX_VEL = 5, hence dy: 7 -> 5.
         Assert.Equal("succeeded", goodStatus.Status);
-        Assert.Equal(new[] { 5, 7 }, goodStatus.Result?.Position);
+        await TickAsync(client);
+
+        var state = await client.GetFromJsonAsync<GameStateSnapshot>("/games/match-42");
+        var ship = Assert.Single(state!.Ships, s => s.Username == "player1");
+        Assert.Equal(new[] { -9, 5 }, ship.Position);
     }
 
     [Fact]
@@ -221,7 +244,7 @@ public sealed class ServerCommandProcessingTests
             new BoostCommandHandler()
         ];
 
-        Assert.Throws<InvalidOperationException>(() => new GameCommandProcessor(registry, duplicateHandlers));
+        Assert.Throws<InvalidOperationException>(() => new GameCommandProcessor(registry, duplicateHandlers, new JsonCommandArgumentParser()));
     }
 
     private sealed class BoostCommandHandler : IGameCommandHandler
@@ -278,6 +301,22 @@ public sealed class ServerCommandProcessingTests
         }
 
         throw new TimeoutException($"Command '{commandId}' did not reach terminal state within timeout.");
+    }
+
+    private static async Task ResetArenaAsync(HttpClient client, bool autoTick = false)
+    {
+        var reset = await client.PostAsJsonAsync("/games/match-42/reset", new { auto_tick = autoTick });
+        Assert.Equal(HttpStatusCode.Accepted, reset.StatusCode);
+        var ack = await reset.Content.ReadFromJsonAsync<CommandAcceptedResponse>();
+        await WaitForTerminalStatusAsync(client, ack!.CommandId);
+    }
+
+    private static async Task TickAsync(HttpClient client)
+    {
+        var tick = await client.PostAsync("/games/match-42/tick", null);
+        Assert.Equal(HttpStatusCode.Accepted, tick.StatusCode);
+        var ack = await tick.Content.ReadFromJsonAsync<CommandAcceptedResponse>();
+        await WaitForTerminalStatusAsync(client, ack!.CommandId);
     }
 
     private sealed class DelegateCommandProcessor(

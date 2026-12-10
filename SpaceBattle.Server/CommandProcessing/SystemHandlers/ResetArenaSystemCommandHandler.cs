@@ -1,15 +1,11 @@
 using System.Text.Json;
-using Microsoft.Extensions.Options;
-using SpaceBattle.Server.Configuration;
 using SpaceBattle.Server.Contracts;
 using SpaceBattle.Server.Games;
 
 namespace SpaceBattle.Server.CommandProcessing.SystemHandlers;
 
-public sealed class ResetArenaSystemCommandHandler(IOptions<ServerOptions> options) : ISystemCommandHandler
+public sealed class ResetArenaSystemCommandHandler : ISystemCommandHandler
 {
-    private readonly SimulationOptions _simulation = options.Value.Simulation;
-
     public string CommandType => "ResetArena";
 
     public bool TryExecute(GameSession session, CommandPayload payload, out string? error)
@@ -24,7 +20,8 @@ public sealed class ResetArenaSystemCommandHandler(IOptions<ServerOptions> optio
             enableAutoTick = autoTickProp.GetBoolean();
         }
 
-        session.ResetArena(_simulation.InitialShipHp, enableAutoTick);
+        // Per-game rules (defaults or the uploaded rules file) live inside the session.
+        session.ResetArena(enableAutoTick);
         return true;
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server.CommandProcessing;
 using SpaceBattle.Server.Configuration;
@@ -14,10 +15,10 @@ namespace SpaceBattle.Server.Workers;
 /// </summary>
 public sealed class CommandWorkerService(
     ICommandQueueConsumer queue,
-    IQueueDiagnostics queueDiagnostics,
     ICommandProcessor processor,
     ICommandStatusWriter statusWriter,
     IReadinessReporter readiness,
+    IWorkerDiagnosticsReporter workerDiagnostics,
     IOptions<ServerOptions> options,
     TimeProvider timeProvider,
     ILogger<CommandWorkerService> logger) : BackgroundService
@@ -28,6 +29,8 @@ public sealed class CommandWorkerService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var partitionCount = queue.PartitionCount;
+        workerDiagnostics.Initialize(partitionCount);
+        workerDiagnostics.MarkWorkersStarted();
         readiness.MarkWorkersRunning();
         logger.LogInformation("CommandWorkerService started with {WorkerCount} partition workers", partitionCount);
 
@@ -87,7 +90,6 @@ public sealed class CommandWorkerService(
         {
             await foreach (var command in reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
             {
-                queueDiagnostics.MarkDequeued(command);
                 await ProcessSingleCommandAsync(command, stoppingToken).ConfigureAwait(false);
             }
         }
@@ -106,6 +108,8 @@ public sealed class CommandWorkerService(
     {
         statusWriter.MarkRunning(command.CommandId);
 
+        var busyStartedAt = Stopwatch.GetTimestamp();
+        var failed = false;
         try
         {
             var result = await processor.ProcessAsync(command, stoppingToken).ConfigureAwait(false);
@@ -136,6 +140,7 @@ public sealed class CommandWorkerService(
             }
             else
             {
+                failed = true;
                 var reason = result.ErrorMessage ?? "Command execution failed.";
                 statusWriter.MarkFailed(command.CommandId, reason, completedAt);
                 logger.LogWarning(
@@ -163,6 +168,7 @@ public sealed class CommandWorkerService(
         }
         catch (Exception ex)
         {
+            failed = true;
             statusWriter.MarkFailed(
                 command.CommandId,
                 "Command processing failed due to an internal error.",
@@ -175,6 +181,14 @@ public sealed class CommandWorkerService(
                 command.Envelope.GameId,
                 command.Envelope.Command.Type,
                 command.Partition);
+        }
+        finally
+        {
+            // Worker utilization accounting for the admin panel.
+            workerDiagnostics.ReportProcessed(
+                command.Partition,
+                Stopwatch.GetElapsedTime(busyStartedAt),
+                failed);
         }
     }
 

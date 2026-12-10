@@ -48,23 +48,51 @@ public sealed class InMemoryGameRegistry : IGameRegistry
 
     public IReadOnlyList<string> GetGameIds() => _games.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
 
-    public IReadOnlyList<string> GetAutoTickGameIds() =>
+    public IReadOnlyList<AutoTickGame> GetAutoTickGames() =>
         _games.Values
             .Where(session => session.AutoTickEnabled)
-            .Select(session => session.GameId)
+            .Select(session => new AutoTickGame(session.GameId, session.TickIntervalMilliseconds))
             .ToArray();
 
     public bool TryRegisterGame(
         string gameId,
-        IEnumerable<string> participants,
+        IReadOnlyList<string> participants,
         bool autoTickEnabled = false,
-        bool arenaSpawn = false)
+        bool arenaSpawn = false,
+        GameRules? rules = null,
+        IReadOnlyDictionary<string, int>? fleet = null,
+        int? fleetSize = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         ArgumentNullException.ThrowIfNull(participants);
 
-        return _games.TryAdd(
+        if (rules is null && fleet is null && fleetSize is null)
+        {
+            // Fast path for default games: no need to merge custom rules.
+            return _games.TryAdd(
+                gameId,
+                new GameSession(GameRulesAdapter.BuildSpec(
+                    gameId, participants, GameRules.Empty, _simulation, autoTickEnabled, arenaSpawn, fleet: null)));
+        }
+
+        var effectiveFleet = fleet;
+        if (effectiveFleet is null && fleetSize is > 1)
+        {
+            effectiveFleet = participants.ToDictionary(
+                participant => participant,
+                _ => fleetSize.Value,
+                StringComparer.Ordinal);
+        }
+
+        var spec = GameRulesAdapter.BuildSpec(
             gameId,
-            new GameSession(gameId, participants, _simulation, autoTickEnabled, arenaSpawn));
+            participants,
+            rules ?? GameRules.Empty,
+            _simulation,
+            autoTickEnabled,
+            arenaSpawn,
+            effectiveFleet);
+
+        return _games.TryAdd(gameId, new GameSession(spec));
     }
 }

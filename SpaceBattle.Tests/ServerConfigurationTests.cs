@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server.Configuration;
 using SpaceBattle.Server.Contracts;
@@ -91,22 +92,53 @@ public sealed class ServerConfigurationTests
     [InlineData("Server:Simulation:FireCooldownTicks", "-1")]
     public void InvalidConfigurationPreventsServerStartup(string key, string invalidValue)
     {
-        using var factory = new CustomConfigServerFactory(new Dictionary<string, string?>
-        {
-            [key] = invalidValue
-        });
+        var loggerProvider = new CapturingLoggerProvider();
+        using var factory = new CustomConfigServerFactory(
+            new Dictionary<string, string?>
+            {
+                [key] = invalidValue
+            },
+            services => services.AddSingleton<ILoggerProvider>(loggerProvider));
 
-        Assert.Throws<OptionsValidationException>(() => factory.CreateClient());
+        var ex = Record.Exception(() => factory.CreateClient());
+
+        // Startup must be refused. Known framework race in Mvc.Testing's deferred host: when the
+        // entry point's startup fails, HostingAbstractionsHostExtensions.RunAsync disposes the host
+        // in its finally-block while the test thread reads host.Services inside DeferredHost.StartAsync,
+        // so the surfaced exception is either the real validation error or ObjectDisposedException
+        // (not fixed as of Microsoft.AspNetCore.Mvc.Testing 10.0.15). ObjectDisposedException can
+        // only mean "startup failed" here, because a host that starts successfully is never disposed
+        // while CreateClient is still running.
+        Assert.NotNull(ex);
+        Assert.True(
+            ex is OptionsValidationException or ObjectDisposedException,
+            $"Expected startup to fail validation, got: {ex}");
+
+        // The host logs the real startup failure before any disposal, so the actual cause is
+        // deterministically observable through the captured log in both race outcomes.
+        Assert.Contains(loggerProvider.Entries, e => e.Exception is OptionsValidationException);
     }
 
     [Fact]
     public void InvalidQueueFullPolicyStringPreventsServerStartup()
     {
-        using var factory = new CustomConfigServerFactory(new Dictionary<string, string?>
-        {
-            ["Server:Queue:FullPolicy"] = "DropSilently"
-        });
+        var loggerProvider = new CapturingLoggerProvider();
+        using var factory = new CustomConfigServerFactory(
+            new Dictionary<string, string?>
+            {
+                ["Server:Queue:FullPolicy"] = "DropSilently"
+            },
+            services => services.AddSingleton<ILoggerProvider>(loggerProvider));
 
-        Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        var ex = Record.Exception(() => factory.CreateClient());
+
+        // Same deferred-host race as above: the surfaced exception is either the binding error
+        // itself or ObjectDisposedException (both mean "startup was refused").
+        Assert.NotNull(ex);
+        Assert.True(
+            ex is InvalidOperationException or ObjectDisposedException,
+            $"Expected startup to fail with invalid Queue:FullPolicy, got: {ex}");
+
+        Assert.Contains(loggerProvider.Entries, e => e.Exception is InvalidOperationException);
     }
 }

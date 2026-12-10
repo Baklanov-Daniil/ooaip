@@ -11,84 +11,126 @@ public enum GameStatus
 }
 
 /// <summary>
-/// In-memory state of a single game session.
+/// In-memory state of a single game session (possibly a multi-ship fleet battle with custom rules).
 /// Thread-safety invariant: all command and tick mutations for a given GameId happen sequentially
 /// on the single worker assigned to that GameId's partition. HTTP readers consume an immutable
 /// GameStateSnapshot published atomically via volatile reference.
+///
+/// Player commands never mutate physics directly: Move/Thrust/Rotate/Fire record intents on the
+/// ship, and StepTick applies them together with world physics. A game with stopped ticks
+/// therefore buffers incoming commands as intents until the next tick (manual or automatic).
 /// </summary>
 public sealed class GameSession
 {
     private const int MaxRecentEvents = 30;
 
-    private readonly List<string> _participantOrder;
-    private readonly HashSet<string> _participants;
+    private readonly IReadOnlyList<string> _participantOrder;
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _fleetShips;
+    private readonly List<string> _shipOrder;
     private readonly Dictionary<string, PlayerShip> _ships;
+    private readonly HashSet<string> _participants;
     private readonly List<Projectile> _projectiles = [];
     private readonly Queue<GameEventSnapshot> _events = new();
-    private readonly int _arenaHalfWidth;
-    private readonly int _arenaHalfHeight;
+    private readonly EffectiveGameRules _rules;
     private int _autoTickEnabled;
     private int _projectileCounter;
     private volatile GameStateSnapshot _latestSnapshot;
 
-    public GameSession(
-        string gameId,
-        IEnumerable<string> participants,
-        SimulationOptions? simulation = null,
-        bool autoTickEnabled = false,
-        bool arenaSpawn = false)
+    public GameSession(GameSessionSpec spec)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
-        ArgumentNullException.ThrowIfNull(participants);
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentException.ThrowIfNullOrWhiteSpace(spec.GameId);
 
-        var sim = simulation ?? new SimulationOptions();
-        _arenaHalfWidth = sim.ArenaHalfWidth;
-        _arenaHalfHeight = sim.ArenaHalfHeight;
-
-        GameId = gameId;
-        _participantOrder = participants.Distinct(StringComparer.Ordinal).ToList();
+        _participantOrder = spec.Participants.Distinct(StringComparer.Ordinal).ToList();
         if (_participantOrder.Count == 0)
-            throw new ArgumentException("Game must have at least one participant.", nameof(participants));
+            throw new ArgumentException("Game must have at least one participant.", nameof(spec));
 
         _participants = new HashSet<string>(_participantOrder, StringComparer.Ordinal);
-        _ships = new Dictionary<string, PlayerShip>(StringComparer.Ordinal);
+        _rules = spec.EffectiveRules;
+        _fleetShips = spec.FleetShips;
+        GameId = spec.GameId;
 
-        foreach (var player in _participantOrder)
+        // Build ships: first ship of each participant keeps ShipId == username (default ship).
+        _ships = new Dictionary<string, PlayerShip>(StringComparer.Ordinal);
+        _shipOrder = [];
+        foreach (var participant in _participantOrder)
         {
-            _ships[player] = new PlayerShip(player, sim.InitialShipHp);
+            if (!_fleetShips.TryGetValue(participant, out var shipIds) || shipIds.Count == 0)
+                throw new ArgumentException($"Participant '{participant}' has no ships.", nameof(spec));
+
+            foreach (var shipId in shipIds)
+            {
+                if (!_ships.TryAdd(shipId, new PlayerShip(participant, shipId, _rules.ForShip(shipId))))
+                    throw new ArgumentException($"Duplicate ship id '{shipId}'.", nameof(spec));
+
+                _shipOrder.Add(shipId);
+            }
         }
 
-        _autoTickEnabled = autoTickEnabled ? 1 : 0;
+        _autoTickEnabled = spec.AutoTickEnabled ? 1 : 0;
 
-        if (arenaSpawn)
+        if (spec.ArenaSpawn)
         {
-            ApplyArenaSpawn(sim.InitialShipHp);
+            ApplyArenaSpawn();
         }
 
         _latestSnapshot = BuildSnapshot();
     }
 
     public string GameId { get; }
+    public IReadOnlyList<string> Participants => _participantOrder;
     public long Version { get; private set; }
     public long Tick { get; private set; }
     public long LastProcessedSequence { get; private set; }
     public GameStatus Status { get; private set; } = GameStatus.InProgress;
     public string? WinnerUsername { get; private set; }
+    public EffectiveGameRules Rules => _rules;
+    public int TickIntervalMilliseconds => _rules.TickIntervalMilliseconds;
     public bool AutoTickEnabled => Volatile.Read(ref _autoTickEnabled) == 1 && Status == GameStatus.InProgress;
 
     public GameStateSnapshot LatestSnapshot => _latestSnapshot;
 
     public bool HasParticipant(string username) => _participants.Contains(username);
 
-    public PlayerShip GetShip(string username, string? shipId = null)
+    /// <summary>Default ship of a participant (ship with ShipId == username).</summary>
+    public PlayerShip GetShip(string username)
     {
-        if (!_ships.TryGetValue(username, out var ship))
+        if (!_ships.TryGetValue(username, out var ship) || !string.Equals(ship.Username, username, StringComparison.Ordinal))
             throw new InvalidOperationException($"Player '{username}' does not belong to game '{GameId}'.");
 
-        if (shipId is null || string.Equals(ship.ShipId, shipId, StringComparison.Ordinal))
-            return ship;
+        return ship;
+    }
 
-        throw new InvalidOperationException($"Ship '{shipId}' does not belong to player '{username}' in game '{GameId}'.");
+    /// <summary>
+    /// Resolves the ship a command addresses: the explicit ship_id when provided,
+    /// otherwise the participant's default ship.
+    /// </summary>
+    public bool TryResolveShip(string username, string? shipId, out PlayerShip? ship, out string? error)
+    {
+        ship = null;
+        error = null;
+
+        if (!_participants.Contains(username))
+        {
+            error = $"Player '{username}' is not a participant of game '{GameId}'.";
+            return false;
+        }
+
+        if (shipId is null || string.Equals(shipId, username, StringComparison.Ordinal))
+        {
+            ship = _ships[username];
+            return true;
+        }
+
+        if (_ships.TryGetValue(shipId, out var candidate) &&
+            string.Equals(candidate.Username, username, StringComparison.Ordinal))
+        {
+            ship = candidate;
+            return true;
+        }
+
+        error = $"Ship '{shipId}' was not found for player '{username}' in game '{GameId}'.";
+        return false;
     }
 
     public void AdvanceVersion(long sequence)
@@ -105,14 +147,14 @@ public sealed class GameSession
         PublishSnapshot();
     }
 
-    public void ResetArena(int initialHp, bool enableAutoTick)
+    public void ResetArena(bool enableAutoTick)
     {
         _projectiles.Clear();
         _events.Clear();
         Tick = 0;
         Status = GameStatus.InProgress;
         WinnerUsername = null;
-        ApplyArenaSpawn(initialHp);
+        ApplyArenaSpawn();
         Volatile.Write(ref _autoTickEnabled, enableAutoTick ? 1 : 0);
         RecordEvent("reset", null, null, 0, 0, "Arena reset for a new battle.");
         Version++;
@@ -128,30 +170,115 @@ public sealed class GameSession
         return projectile;
     }
 
-    public void StepTick(SimulationOptions sim)
+    /// <summary>
+    /// One atomic simulation step. Order within a tick: fire intents spawn projectiles at the
+    /// ships' current positions, then rotation intents, then movement (with fuel burn via
+    /// MacroCommand), then ship-to-ship collisions, then projectile movement and hit detection,
+    /// then the victory check.
+    /// </summary>
+    public void StepTick()
     {
         if (Status != GameStatus.InProgress)
             return;
 
         Tick++;
 
-        // 1. Move all alive active ships simultaneously using SpaceBattle.Lib.MoveCommand.
+        // 0. Remember pre-tick positions for swept ship-to-ship collision detection.
         var previousPositions = new Dictionary<string, Vector>(StringComparer.Ordinal);
-        foreach (var player in _participantOrder)
+        foreach (var shipId in _shipOrder)
         {
-            var ship = _ships[player];
-            previousPositions[player] = ship.Position;
+            previousPositions[shipId] = _ships[shipId].Position;
+        }
 
+        // 1. Apply fire intents: spawn projectiles before ships move, like a salvo.
+        foreach (var shipId in _shipOrder)
+        {
+            var ship = _ships[shipId];
+            var fireVelocity = ship.PendingFireVelocity;
+            if (fireVelocity is null || !ship.IsAlive)
+                continue;
+
+            var cooldown = _rules.ForShip(shipId).FireCooldownTicks;
+            if (cooldown > 0 && Tick > 0 && Tick - ship.LastFireTick < cooldown)
+            {
+                ship.PendingFireVelocity = null;
+                RecordEvent(
+                    "cooldown",
+                    ship.Username,
+                    null,
+                    ship.Position[0],
+                    ship.Position[1],
+                    $"{ship.ShipId} could not fire: weapons are cooling down.");
+                continue;
+            }
+
+            ship.PendingFireVelocity = null;
+            ship.LastFireTick = Tick;
+            SpawnProjectile(
+                ship.Username,
+                new Vector(ship.Position[0], ship.Position[1]),
+                fireVelocity,
+                _rules.Projectile.TtlTicks,
+                _rules.Projectile.Damage);
+        }
+
+        // 2. Apply rotation intents.
+        foreach (var shipId in _shipOrder)
+        {
+            var ship = _ships[shipId];
+            if (!ship.IsAlive || !ship.HasPendingRotation)
+                continue;
+
+            ship.CurrentAngle = ship.CurrentAngle + ship.ConsumePendingRotation();
+        }
+
+        // 3. Move all alive active ships. With fuel rules enabled the move and the fuel burn
+        //    run as a single MacroCommand so a ship cannot move without paying fuel.
+        foreach (var shipId in _shipOrder)
+        {
+            var ship = _ships[shipId];
             if (!ship.IsAlive || !ship.IsActive)
                 continue;
 
-            new MoveCommand(ship).Execute();
+            var isStationary = ship.Velocity[0] == 0 && ship.Velocity[1] == 0;
+            if (!isStationary && ship.FuelEnabled && ship.BurnPerMove > 0)
+            {
+                if (ship.Fuel < ship.BurnPerMove)
+                {
+                    if (!ship.OutOfFuelNotified)
+                    {
+                        ship.OutOfFuelNotified = true;
+                        RecordEvent(
+                            "out_of_fuel",
+                            ship.Username,
+                            null,
+                            ship.Position[0],
+                            ship.Position[1],
+                            $"{ship.ShipId} is out of fuel and cannot move.");
+                    }
+
+                    continue;
+                }
+
+                // Move + fuel burn executed atomically as a MacroCommand (SpaceBattle.Lib).
+                new MacroCommand(
+                [
+                    new MoveCommand(ship),
+                    new DelegateCommand(() => ship.Fuel -= ship.BurnPerMove)
+                ]).Execute();
+            }
+            else if (!isStationary)
+            {
+                new MoveCommand(ship).Execute();
+            }
+
             BounceAtArenaBounds(ship);
         }
 
-        ResolveShipCollisions(previousPositions);
+        // 4. Ship-to-ship collisions (checked for every alive ship, active or not).
+        ResolveShipToShipCollisions(previousPositions);
 
-        // 2. Move all projectiles and check collisions using SpaceBattle.Lib.CollisionMath.
+        // 5. Move all projectiles and check hits using SpaceBattle.Lib.CollisionMath.
         for (var i = _projectiles.Count - 1; i >= 0; i--)
         {
             var proj = _projectiles[i];
@@ -163,30 +290,22 @@ public sealed class GameSession
             if (hitTarget is not null)
             {
                 hitTarget.Hp = Math.Max(0, hitTarget.Hp - proj.Damage);
-                if (_ships.TryGetValue(proj.OwnerUsername, out var shooter))
-                {
-                    shooter.Score += proj.Damage;
-                }
-
                 RecordEvent(
                     "hit",
                     proj.OwnerUsername,
-                    hitTarget.PlayerId,
+                    hitTarget.ShipId,
                     hitTarget.Position[0],
                     hitTarget.Position[1],
-                    $"{proj.OwnerUsername} hit {hitTarget.PlayerId} for {proj.Damage} dmg (HP: {hitTarget.Hp}).");
+                    $"{proj.OwnerUsername} hit {hitTarget.ShipId} for {proj.Damage} dmg (HP: {hitTarget.Hp}).");
 
                 if (!hitTarget.IsAlive)
                 {
-                    hitTarget.IsActive = false;
-                    hitTarget.Velocity = new Vector(0, 0);
-                    RecordEvent(
-                        "destroyed",
-                        proj.OwnerUsername,
-                        hitTarget.PlayerId,
-                        hitTarget.Position[0],
-                        hitTarget.Position[1],
-                        $"{hitTarget.PlayerId} was destroyed!");
+                    DestroyShip(hitTarget, proj.OwnerUsername);
+                }
+
+                if (_ships.TryGetValue(proj.OwnerUsername, out var shooter))
+                {
+                    shooter.Score += proj.Damage;
                 }
 
                 _projectiles.RemoveAt(i);
@@ -194,28 +313,15 @@ public sealed class GameSession
             }
 
             if (proj.RemainingTicks <= 0 ||
-                Math.Abs(proj.Position[0]) > _arenaHalfWidth + 2 ||
-                Math.Abs(proj.Position[1]) > _arenaHalfHeight + 2)
+                Math.Abs(proj.Position[0]) > _rules.ArenaHalfWidth + 2 ||
+                Math.Abs(proj.Position[1]) > _rules.ArenaHalfHeight + 2)
             {
                 _projectiles.RemoveAt(i);
             }
         }
 
-        // 3. Evaluate victory condition for multi-player matches.
-        if (_participantOrder.Count >= 2)
-        {
-            var alive = _participantOrder.Where(p => _ships[p].IsAlive).ToList();
-            if (alive.Count <= 1)
-            {
-                Status = GameStatus.Finished;
-                WinnerUsername = alive.Count == 1 ? alive[0] : null;
-                Volatile.Write(ref _autoTickEnabled, 0);
-                var message = WinnerUsername is not null
-                    ? $"{WinnerUsername} won the match!"
-                    : "Match ended in a draw.";
-                RecordEvent("victory", WinnerUsername, null, 0, 0, message);
-            }
-        }
+        // 6. Victory: a participant stays in the match while at least one ship is alive.
+        EvaluateVictory();
 
         Version++;
         PublishSnapshot();
@@ -226,21 +332,169 @@ public sealed class GameSession
         _latestSnapshot = BuildSnapshot();
     }
 
+    private void DestroyShip(PlayerShip target, string byUsername)
+    {
+        target.IsActive = false;
+        target.Velocity = new Vector(0, 0);
+        RecordEvent(
+            "destroyed",
+            byUsername,
+            target.ShipId,
+            target.Position[0],
+            target.Position[1],
+            $"{target.ShipId} was destroyed!");
+    }
+
+    private void EvaluateVictory()
+    {
+        if (_participantOrder.Count < 2)
+            return;
+
+        var aliveParticipants = _participantOrder
+            .Where(p => _fleetShips[p].Any(id => _ships[id].IsAlive))
+            .ToList();
+
+        if (aliveParticipants.Count > 1)
+            return;
+
+        Status = GameStatus.Finished;
+        WinnerUsername = aliveParticipants.Count == 1 ? aliveParticipants[0] : null;
+        Volatile.Write(ref _autoTickEnabled, 0);
+        var message = WinnerUsername is not null
+            ? $"{WinnerUsername} won the match!"
+            : "Match ended in a draw.";
+        RecordEvent("victory", WinnerUsername, null, 0, 0, message);
+    }
+
+    private void ResolveShipToShipCollisions(Dictionary<string, Vector> previousPositions)
+    {
+        for (var i = 0; i < _shipOrder.Count; i++)
+        {
+            for (var j = i + 1; j < _shipOrder.Count; j++)
+            {
+                var a = _ships[_shipOrder[i]];
+                var b = _ships[_shipOrder[j]];
+
+                if (!a.IsAlive || !b.IsAlive)
+                    continue;
+
+                var oldA = previousPositions[a.ShipId];
+                var oldB = previousPositions[b.ShipId];
+
+                var relX = oldA[0] - oldB[0];
+                var relY = oldA[1] - oldB[1];
+                var relVx = (a.Position[0] - oldA[0]) - (b.Position[0] - oldB[0]);
+                var relVy = (a.Position[1] - oldA[1]) - (b.Position[1] - oldB[1]);
+
+                if (!CollisionMath.CollideCircleCircle(relX, relY, relVx, relVy))
+                    continue;
+
+                ResolveShipPairCollision(a, b, oldA, oldB, relVx, relVy);
+            }
+        }
+    }
+
+    private void ResolveShipPairCollision(PlayerShip a, PlayerShip b, Vector oldA, Vector oldB, int relVx, int relVy)
+    {
+        var wasOverlapping = Distance(oldA, oldB) <= 2 * CollisionMath.CIRCLE_RADIUS;
+        var isFreshImpact = !wasOverlapping && (relVx != 0 || relVy != 0);
+
+        // 1. Separate the ships so they can never occupy overlapping cells.
+        if (wasOverlapping)
+        {
+            // Spawned stacked (e.g. at (0,0)): push both apart along the collision normal.
+            var (nx, ny) = CollisionNormal(a.Position, b.Position);
+            var midX = (a.Position[0] + b.Position[0]) / 2.0;
+            var midY = (a.Position[1] + b.Position[1]) / 2.0;
+            var push = 2 * CollisionMath.CIRCLE_RADIUS + 0.5;
+            a.Position = new Vector((int)Math.Round(midX - nx * push), (int)Math.Round(midY - ny * push));
+            b.Position = new Vector((int)Math.Round(midX + nx * push), (int)Math.Round(midY + ny * push));
+        }
+        else
+        {
+            // Fresh swept contact: revert both to their pre-tick positions.
+            a.Position = oldA;
+            b.Position = oldB;
+        }
+
+        // 2. Bounce: swap the normal components of the velocities (equal-mass elastic bounce).
+        var (nx2, ny2) = CollisionNormal(a.Position, b.Position);
+        var van = a.Velocity[0] * nx2 + a.Velocity[1] * ny2;
+        var vbn = b.Velocity[0] * nx2 + b.Velocity[1] * ny2;
+        if (van - vbn > 1e-9)
+        {
+            var da = vbn - van;
+            var db = van - vbn;
+            a.Velocity = new Vector(
+                (int)Math.Round(a.Velocity[0] + da * nx2),
+                (int)Math.Round(a.Velocity[1] + da * ny2));
+            b.Velocity = new Vector(
+                (int)Math.Round(b.Velocity[0] + db * nx2),
+                (int)Math.Round(b.Velocity[1] + db * ny2));
+        }
+
+        // 3. Collision damage only on real fresh impacts, not on separation of stacked ships.
+        if (!isFreshImpact)
+            return;
+
+        RecordEvent(
+            "collision",
+            a.Username,
+            b.Username,
+            (a.Position[0] + b.Position[0]) / 2,
+            (a.Position[1] + b.Position[1]) / 2,
+            $"{a.ShipId} and {b.ShipId} collided!");
+
+        var damage = _rules.ShipCollisionDamage;
+        if (damage <= 0)
+            return;
+
+        a.Hp = Math.Max(0, a.Hp - damage);
+        b.Hp = Math.Max(0, b.Hp - damage);
+        if (a.Hp == 0)
+        {
+            DestroyShip(a, b.Username);
+        }
+
+        if (b.Hp == 0)
+        {
+            DestroyShip(b, a.Username);
+        }
+    }
+
+    private static (double X, double Y) CollisionNormal(Vector from, Vector to)
+    {
+        var dx = to[0] - from[0];
+        var dy = to[1] - from[1];
+        var length = Math.Sqrt(dx * dx + dy * dy);
+        if (length < 1e-9)
+            return (1.0, 0.0);
+
+        return (dx / length, dy / length);
+    }
+
+    private static double Distance(Vector a, Vector b)
+    {
+        var dx = a[0] - b[0];
+        var dy = a[1] - b[1];
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
     private PlayerShip? FindCollidingEnemyShip(
         Projectile proj,
         Vector projectileOldPos,
         Dictionary<string, Vector> shipPreviousPositions)
     {
-        foreach (var player in _participantOrder)
+        foreach (var shipId in _shipOrder)
         {
-            if (string.Equals(player, proj.OwnerUsername, StringComparison.Ordinal))
+            var target = _ships[shipId];
+            if (string.Equals(target.Username, proj.OwnerUsername, StringComparison.Ordinal))
                 continue;
 
-            var target = _ships[player];
             if (!target.IsAlive)
                 continue;
 
-            var shipOldPos = shipPreviousPositions[player];
+            var shipOldPos = shipPreviousPositions[target.ShipId];
             var shipStepX = target.Position[0] - shipOldPos[0];
             var shipStepY = target.Position[1] - shipOldPos[1];
 
@@ -264,28 +518,28 @@ public sealed class GameSession
         var vy = ship.Velocity[1];
         var bounced = false;
 
-        if (x > _arenaHalfWidth)
+        if (x > _rules.ArenaHalfWidth)
         {
-            x = _arenaHalfWidth;
+            x = _rules.ArenaHalfWidth;
             vx = -Math.Abs(vx);
             bounced = true;
         }
-        else if (x < -_arenaHalfWidth)
+        else if (x < -_rules.ArenaHalfWidth)
         {
-            x = -_arenaHalfWidth;
+            x = -_rules.ArenaHalfWidth;
             vx = Math.Abs(vx);
             bounced = true;
         }
 
-        if (y > _arenaHalfHeight)
+        if (y > _rules.ArenaHalfHeight)
         {
-            y = _arenaHalfHeight;
+            y = _rules.ArenaHalfHeight;
             vy = -Math.Abs(vy);
             bounced = true;
         }
-        else if (y < -_arenaHalfHeight)
+        else if (y < -_rules.ArenaHalfHeight)
         {
-            y = -_arenaHalfHeight;
+            y = -_rules.ArenaHalfHeight;
             vy = Math.Abs(vy);
             bounced = true;
         }
@@ -297,67 +551,52 @@ public sealed class GameSession
         }
     }
 
-    private void ResolveShipCollisions(IReadOnlyDictionary<string, Vector> previousPositions)
+    private void ApplyArenaSpawn()
     {
-        const int collisionRadius = 2;
-
-        for (var leftIndex = 0; leftIndex < _participantOrder.Count; leftIndex++)
+        var spawnX = Math.Max(4, _rules.ArenaHalfWidth - 8);
+        for (var participantIndex = 0; participantIndex < _participantOrder.Count; participantIndex++)
         {
-            var left = _ships[_participantOrder[leftIndex]];
-            if (!left.IsAlive)
-                continue;
+            var participant = _participantOrder[participantIndex];
+            var shipIds = _fleetShips[participant];
 
-            for (var rightIndex = leftIndex + 1; rightIndex < _participantOrder.Count; rightIndex++)
+            for (var shipIndex = 0; shipIndex < shipIds.Count; shipIndex++)
             {
-                var right = _ships[_participantOrder[rightIndex]];
-                if (!right.IsAlive)
-                    continue;
+                var ship = _ships[shipIds[shipIndex]];
+                var lane = FleetLane(shipIndex);
 
-                var dx = right.Position[0] - left.Position[0];
-                var dy = right.Position[1] - left.Position[1];
-                if (dx * dx + dy * dy > collisionRadius * collisionRadius)
-                    continue;
+                Vector position;
+                Angle angle;
+                if (participantIndex == 0)
+                {
+                    position = new Vector(-spawnX, lane);
+                    angle = new Angle(0, 8);
+                }
+                else if (participantIndex == 1)
+                {
+                    position = new Vector(spawnX, -lane);
+                    angle = new Angle(4, 8);
+                }
+                else
+                {
+                    var y = (participantIndex % 2 == 0 ? 1 : -1) * Math.Min(8, _rules.ArenaHalfHeight - 2);
+                    position = new Vector(lane, y);
+                    angle = new Angle(2 * (participantIndex % 4), 8);
+                }
 
-                // Restore both ships to their last valid positions. This keeps collision handling
-                // deterministic and prevents overlapping hulls without introducing a second writer.
-                left.Position = previousPositions[left.PlayerId];
-                right.Position = previousPositions[right.PlayerId];
-                left.Velocity = new Vector(0, 0);
-                right.Velocity = new Vector(0, 0);
-                left.IsActive = false;
-                right.IsActive = false;
-
-                RecordEvent(
-                    "collision",
-                    left.PlayerId,
-                    right.PlayerId,
-                    left.Position[0],
-                    left.Position[1],
-                    $"{left.PlayerId} and {right.PlayerId} collided; both ships were stopped.");
+                ship.ResetForArena(position, angle, _rules.ForShip(ship.ShipId));
             }
         }
     }
 
-    private void ApplyArenaSpawn(int initialHp)
+    /// <summary>Spreads fleet ships of one participant along the Y axis: 0, +3, -3, +6, -6, ...</summary>
+    private int FleetLane(int shipIndex)
     {
-        var spawnX = Math.Max(4, _arenaHalfWidth - 8);
-        for (var i = 0; i < _participantOrder.Count; i++)
-        {
-            var ship = _ships[_participantOrder[i]];
-            if (i == 0)
-            {
-                ship.ResetForArena(new Vector(-spawnX, 0), new Angle(0, 8), initialHp);
-            }
-            else if (i == 1)
-            {
-                ship.ResetForArena(new Vector(spawnX, 0), new Angle(4, 8), initialHp);
-            }
-            else
-            {
-                var y = (i % 2 == 0 ? 1 : -1) * Math.Min(8, _arenaHalfHeight - 2);
-                ship.ResetForArena(new Vector(0, y), new Angle(2 * (i % 4), 8), initialHp);
-            }
-        }
+        if (shipIndex == 0)
+            return 0;
+
+        var offset = 3 * ((shipIndex + 1) / 2);
+        offset = Math.Min(offset, Math.Max(0, _rules.ArenaHalfHeight - 2));
+        return shipIndex % 2 == 1 ? offset : -offset;
     }
 
     private void RecordEvent(string type, string? actor, string? target, int x, int y, string message)
@@ -377,8 +616,9 @@ public sealed class GameSession
             Tick,
             Version,
             AutoTickEnabled,
-            new ArenaBoundsSnapshot(_arenaHalfWidth, _arenaHalfHeight),
-            _participantOrder.Select(p => _ships[p].ToArenaSnapshot()).ToArray(),
+            _rules.FuelEnabled,
+            new ArenaBoundsSnapshot(_rules.ArenaHalfWidth, _rules.ArenaHalfHeight),
+            _shipOrder.Select(id => _ships[id].ToArenaSnapshot()).ToArray(),
             _projectiles.Select(p => p.ToSnapshot()).ToArray(),
             _events.ToArray());
 }

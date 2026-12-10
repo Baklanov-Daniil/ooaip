@@ -1,5 +1,4 @@
 using System.Threading.Channels;
-using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server.Configuration;
 using SpaceBattle.Server.Contracts;
@@ -8,16 +7,16 @@ namespace SpaceBattle.Server.Queues;
 
 /// <summary>
 /// Bounded partitioned command queue backed by one Channel&lt;QueuedCommand&gt; per worker.
-/// Implements segregated interfaces for readiness checks, HTTP producers, and background consumers.
+/// Implements segregated interfaces for readiness checks, HTTP producers, background consumers
+/// and admin-panel diagnostics.
 /// </summary>
-public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueConsumer, IQueueDiagnostics
+public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueConsumer, ICommandQueueDiagnostics
 {
     private readonly Channel<QueuedCommand>[] _partitions;
-    private readonly ConcurrentDictionary<(int Partition, string GameId), int> _pendingByGame = new();
-    private readonly long[] _enqueuedByPartition;
-    private readonly long[] _dequeuedByPartition;
     private readonly QueueFullPolicy _fullPolicy;
     private readonly TimeSpan _enqueueTimeout;
+    private readonly long[] _enqueuedTotals;
+    private readonly long[] _rejectedTotals;
     private int _completed;
 
     public PartitionedCommandQueue(IOptions<ServerOptions> options)
@@ -29,8 +28,9 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         _fullPolicy = serverOptions.Queue.FullPolicy;
         _enqueueTimeout = TimeSpan.FromMilliseconds(serverOptions.Queue.EnqueueTimeoutMilliseconds);
         _partitions = new Channel<QueuedCommand>[workerCount];
-        _enqueuedByPartition = new long[workerCount];
-        _dequeuedByPartition = new long[workerCount];
+        _enqueuedTotals = new long[workerCount];
+        _rejectedTotals = new long[workerCount];
+        CapacityPerWorker = capacity;
 
         for (var i = 0; i < workerCount; i++)
         {
@@ -45,32 +45,25 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
 
     public int PartitionCount => _partitions.Length;
 
-    public IReadOnlyList<QueuePartitionDiagnostics> GetDiagnostics()
-    {
-        var result = new QueuePartitionDiagnostics[PartitionCount];
-        for (var partition = 0; partition < PartitionCount; partition++)
-        {
-            result[partition] = new QueuePartitionDiagnostics(
-                partition,
-                Math.Max(0, Volatile.Read(ref _enqueuedByPartition[partition]) - Volatile.Read(ref _dequeuedByPartition[partition])),
-                _partitions[partition].Reader.CanCount ? _partitions[partition].Reader.Count : null,
-                _pendingByGame
-                    .Where(pair => pair.Key.Partition == partition && pair.Value > 0)
-                    .Select(pair => new QueueGameDiagnostics(pair.Key.GameId, pair.Value))
-                    .ToArray());
-        }
-
-        return result;
-    }
-
-    public void MarkDequeued(QueuedCommand command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-        Interlocked.Increment(ref _dequeuedByPartition[command.Partition]);
-        _pendingByGame.AddOrUpdate((command.Partition, command.Envelope.GameId), 0, static (_, count) => Math.Max(0, count - 1));
-    }
+    public int CapacityPerWorker { get; }
 
     public bool IsAccepting => Volatile.Read(ref _completed) == 0;
+
+    public IReadOnlyList<PartitionQueueStats> GetPartitionStats()
+    {
+        var stats = new PartitionQueueStats[_partitions.Length];
+        for (var i = 0; i < _partitions.Length; i++)
+        {
+            stats[i] = new PartitionQueueStats(
+                i,
+                _partitions[i].Reader.Count,
+                CapacityPerWorker,
+                Volatile.Read(ref _enqueuedTotals[i]),
+                Volatile.Read(ref _rejectedTotals[i]));
+        }
+
+        return stats;
+    }
 
     public ChannelReader<QueuedCommand> GetPartitionReader(int partition)
     {
@@ -99,10 +92,11 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         {
             if (writer.TryWrite(command))
             {
-                TrackEnqueued(command);
+                Interlocked.Increment(ref _enqueuedTotals[command.Partition]);
                 return QueueEnqueueOutcome.Enqueued;
             }
 
+            Interlocked.Increment(ref _rejectedTotals[command.Partition]);
             return IsAccepting
                 ? QueueEnqueueOutcome.QueueFull
                 : QueueEnqueueOutcome.ShuttingDown;
@@ -110,7 +104,7 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
 
         if (writer.TryWrite(command))
         {
-            TrackEnqueued(command);
+            Interlocked.Increment(ref _enqueuedTotals[command.Partition]);
             return QueueEnqueueOutcome.Enqueued;
         }
 
@@ -123,7 +117,7 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         try
         {
             await writer.WriteAsync(command, waitCts.Token).ConfigureAwait(false);
-            TrackEnqueued(command);
+            Interlocked.Increment(ref _enqueuedTotals[command.Partition]);
             return QueueEnqueueOutcome.Enqueued;
         }
         catch (ChannelClosedException)
@@ -136,16 +130,12 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         }
         catch (OperationCanceledException)
         {
-            return IsAccepting
-                ? QueueEnqueueOutcome.QueueFull
-                : QueueEnqueueOutcome.ShuttingDown;
-        }
-    }
+            if (!IsAccepting)
+                return QueueEnqueueOutcome.ShuttingDown;
 
-    private void TrackEnqueued(QueuedCommand command)
-    {
-        Interlocked.Increment(ref _enqueuedByPartition[command.Partition]);
-        _pendingByGame.AddOrUpdate((command.Partition, command.Envelope.GameId), 1, static (_, count) => count + 1);
+            Interlocked.Increment(ref _rejectedTotals[command.Partition]);
+            return QueueEnqueueOutcome.QueueFull;
+        }
     }
 
     public void Complete()

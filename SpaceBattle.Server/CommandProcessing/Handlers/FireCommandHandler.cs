@@ -1,17 +1,16 @@
-using Microsoft.Extensions.Options;
 using SpaceBattle.Lib;
-using SpaceBattle.Server.Configuration;
 using SpaceBattle.Server.Contracts;
 using SpaceBattle.Server.Games;
 
 namespace SpaceBattle.Server.CommandProcessing.Handlers;
 
-public sealed class FireCommandHandler(
-    ICommandArgumentParser argumentParser,
-    IOptions<ServerOptions> options) : IGameCommandHandler
+/// <summary>
+/// Fire records a fire intent: the projectile parameters come from this game's rules
+/// (SimulationOptions defaults or the uploaded rules file). The projectile itself spawns
+/// on the next tick inside GameSession.StepTick, together with the final cooldown check.
+/// </summary>
+public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : IGameCommandHandler
 {
-    private readonly SimulationOptions _sim = options.Value.Simulation;
-
     public string CommandType => "Fire";
 
     public bool TryCreateCommand(
@@ -30,9 +29,10 @@ public sealed class FireCommandHandler(
             return false;
         }
 
-        if (_sim.FireCooldownTicks > 0 &&
+        var cooldown = session.Rules.ForShip(ship.ShipId).FireCooldownTicks;
+        if (cooldown > 0 &&
             session.Tick > 0 &&
-            session.Tick - ship.LastFireTick < _sim.FireCooldownTicks)
+            session.Tick - ship.LastFireTick < cooldown)
         {
             error = "Weapons are cooling down.";
             return false;
@@ -52,35 +52,29 @@ public sealed class FireCommandHandler(
                 return false;
             }
 
-            var length = Math.Sqrt(dx * dx + dy * dy);
-            var vx = (int)Math.Round(dx / length * _sim.ProjectileSpeed);
-            var vy = (int)Math.Round(dy / length * _sim.ProjectileSpeed);
-            if (vx == 0 && vy == 0)
-            {
-                vx = Math.Sign(dx) * _sim.ProjectileSpeed;
-                vy = Math.Sign(dy) * _sim.ProjectileSpeed;
-            }
-
-            projectileVelocity = new Vector(vx, vy);
+            projectileVelocity = NormalizeDirection(dx, dy, session.Rules.Projectile.Speed);
         }
         else
         {
-            projectileVelocity = VelocityFromAngle(ship.CurrentAngle, _sim.ProjectileSpeed);
+            projectileVelocity = VelocityFromAngle(ship.CurrentAngle, session.Rules.Projectile.Speed);
         }
 
-        command = new DelegateCommand(() =>
-        {
-            ship.LastFireTick = session.Tick;
-            var spawnPosition = new Vector(ship.Position[0], ship.Position[1]);
-            session.SpawnProjectile(
-                ship.PlayerId,
-                spawnPosition,
-                projectileVelocity,
-                _sim.ProjectileTtlTicks,
-                _sim.ProjectileDamage);
-        });
-
+        command = new DelegateCommand(() => ship.PendingFireVelocity = projectileVelocity);
         return true;
+    }
+
+    private static Vector NormalizeDirection(int dx, int dy, int speed)
+    {
+        var length = Math.Sqrt(dx * dx + dy * dy);
+        var vx = (int)Math.Round(dx / length * speed);
+        var vy = (int)Math.Round(dy / length * speed);
+        if (vx == 0 && vy == 0)
+        {
+            vx = Math.Sign(dx) * speed;
+            vy = Math.Sign(dy) * speed;
+        }
+
+        return new Vector(vx, vy);
     }
 
     private static Vector VelocityFromAngle(Angle angle, int speed)

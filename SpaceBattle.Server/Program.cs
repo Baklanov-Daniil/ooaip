@@ -46,7 +46,11 @@ builder.Services.AddSingleton<PartitionedCommandQueue>();
 builder.Services.AddSingleton<ICommandQueueState>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
 builder.Services.AddSingleton<ICommandEnqueuer>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
 builder.Services.AddSingleton<ICommandQueueConsumer>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
-builder.Services.AddSingleton<IQueueDiagnostics>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
+builder.Services.AddSingleton<ICommandQueueDiagnostics>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
+
+builder.Services.AddSingleton<WorkerDiagnosticsState>();
+builder.Services.AddSingleton<IWorkerDiagnosticsReporter>(sp => sp.GetRequiredService<WorkerDiagnosticsState>());
+builder.Services.AddSingleton<IWorkerDiagnosticsReader>(sp => sp.GetRequiredService<WorkerDiagnosticsState>());
 
 builder.Services.AddSingleton<InMemoryCommandStatusStore>();
 builder.Services.AddSingleton<ICommandStatusReader>(sp => sp.GetRequiredService<InMemoryCommandStatusStore>());
@@ -124,28 +128,6 @@ app.MapGet("/games/{gameId}", (string gameId, IGameStateReader stateReader) =>
     return Results.Ok(snapshot);
 });
 
-app.MapGet("/admin/queues", (IQueueDiagnostics queue, IGameStateReader stateReader, IRoutingTable routingTable) =>
-{
-    var games = stateReader.GetGameIds()
-        .Select(id => stateReader.TryGetSnapshot(id, out var snapshot)
-            ? new
-            {
-                game_id = id,
-                status = snapshot.Status,
-                tick = snapshot.Tick,
-                worker = routingTable.Resolve(id)
-            }
-            : null)
-        .Where(game => game is not null)
-        .ToArray();
-
-    return Results.Ok(new
-    {
-        workers = queue.GetDiagnostics(),
-        games
-    });
-});
-
 app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
 {
     var gameId = string.IsNullOrWhiteSpace(request.GameId)
@@ -159,11 +141,100 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
     if (participants.Length == 0)
         return Results.Json(new ErrorResponse("At least one valid participant is required"), statusCode: StatusCodes.Status400BadRequest);
 
-    if (!registry.TryRegisterGame(gameId, participants, request.AutoTick, request.ArenaSpawn))
+    // Optional rules: the uploaded .txt file content (JSON) parsed into per-object rules.
+    SpaceBattle.Server.Configuration.GameRules? rules = null;
+    if (!string.IsNullOrWhiteSpace(request.Rules))
+    {
+        if (!GameRulesParser.TryParse(request.Rules, out rules, out var rulesError))
+            return Results.Json(new ErrorResponse(rulesError ?? "Invalid rules file."), statusCode: StatusCodes.Status400BadRequest);
+
+        // Per-object overrides must address real ships: validate against the requested fleet.
+        if (rules?.Objects is { Count: > 0 } objects)
+        {
+            var validShipIds = new HashSet<string>(participants, StringComparer.Ordinal);
+            foreach (var participant in participants)
+            {
+                var count = request.Fleet is not null && request.Fleet.TryGetValue(participant, out var perParticipant)
+                    ? perParticipant
+                    : request.FleetSize ?? 1;
+                for (var i = 2; i <= Math.Clamp(count, 1, GameRulesAdapter.MaxShipsPerParticipant); i++)
+                {
+                    validShipIds.Add($"{participant}-{i}");
+                }
+            }
+
+            var unknown = objects.Keys.FirstOrDefault(key => !validShipIds.Contains(key));
+            if (unknown is not null)
+                return Results.Json(
+                    new ErrorResponse($"Rules object '{unknown}' does not match any ship of the requested fleet."),
+                    statusCode: StatusCodes.Status400BadRequest);
+        }
+    }
+
+    if (!registry.TryRegisterGame(gameId, participants, request.AutoTick, request.ArenaSpawn, rules, request.Fleet, request.FleetSize))
         return Results.Json(new ErrorResponse($"Game '{gameId}' already exists"), statusCode: StatusCodes.Status409Conflict);
 
     registry.TryGetSnapshot(gameId, out var snapshot);
     return Results.Created($"/games/{gameId}", snapshot);
+});
+
+app.MapGet("/admin/state", (
+    ICommandQueueDiagnostics queueDiagnostics,
+    IWorkerDiagnosticsReader workerDiagnostics,
+    IGameStateReader stateReader,
+    IGameSessionReader sessionReader,
+    IRoutingTable routingTable,
+    IReadinessReader readiness,
+    TimeProvider timeProvider) =>
+{
+    var now = timeProvider.GetUtcNow();
+    var queueStats = queueDiagnostics.GetPartitionStats();
+    var workerStats = workerDiagnostics.GetPartitionStats();
+    var workerByIndex = workerStats.ToDictionary(static s => s.Index);
+
+    var partitions = queueStats.Select(q =>
+    {
+        workerByIndex.TryGetValue(q.Index, out var w);
+        return new AdminPartitionState(
+            q.Index,
+            q.Depth,
+            q.Capacity,
+            q.Capacity > 0 ? (double)q.Depth / q.Capacity : 0,
+            q.EnqueuedTotal,
+            q.RejectedTotal,
+            w?.ProcessedTotal ?? 0,
+            w?.FailedTotal ?? 0,
+            w?.BusyMilliseconds ?? 0,
+            w?.Utilization ?? 0,
+            w?.LastProcessedAt);
+    }).ToArray();
+
+    var games = stateReader.GetGameIds()
+        .Select(gameId =>
+        {
+            sessionReader.TryGetGame(gameId, out var session);
+            stateReader.TryGetSnapshot(gameId, out var snapshot);
+            return new AdminGameInPartitionState(
+                gameId,
+                routingTable.Resolve(gameId),
+                snapshot?.Status ?? "unknown",
+                snapshot?.Tick ?? 0,
+                snapshot?.AutoTick ?? false,
+                snapshot?.FuelEnabled ?? false,
+                session?.Participants.ToArray() ?? [],
+                snapshot?.Ships.Count ?? 0);
+        })
+        .ToArray();
+
+    return Results.Ok(new AdminStateResponse(
+        now,
+        readiness.WorkersRunning && queueDiagnostics.PartitionCount > 0,
+        queueDiagnostics.PartitionCount,
+        queueDiagnostics.CapacityPerWorker,
+        workerDiagnostics.WorkersRunning,
+        workerDiagnostics.StartedAt is { } started ? (now - started).TotalMilliseconds : null,
+        partitions,
+        games));
 });
 
 app.MapPost("/games/{gameId}/reset", async (
