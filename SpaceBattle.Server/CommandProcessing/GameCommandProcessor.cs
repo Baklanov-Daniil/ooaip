@@ -54,7 +54,7 @@ public sealed class GameCommandProcessor : ICommandProcessor
             return ValueTask.FromResult(CommandExecutionResult.Failure($"Unsupported command type '{envelope.Command.Type}'."));
         }
 
-        var ship = session.GetShip(envelope.Username);
+        var ship = session.GetShip(envelope.Username, envelope.ShipId);
         if (!handler.TryCreateCommand(session, ship, envelope.Command, out var domainCommand, out var validationError))
         {
             return ValueTask.FromResult(CommandExecutionResult.Failure(validationError ?? "Invalid command arguments."));

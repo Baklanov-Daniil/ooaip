@@ -476,7 +476,10 @@
     }
 
     function currentGameId() {
-      return document.getElementById('gameId').value.trim() || 'match-42';
+      const queryGame = new URLSearchParams(window.location.search).get('game');
+      const selected = queryGame || document.getElementById('gameId').value.trim();
+      if (queryGame) document.getElementById('gameId').value = queryGame;
+      return selected || 'match-42';
     }
 
     function getVelArgs() {

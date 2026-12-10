@@ -21,7 +21,6 @@ public sealed class MoveCommandHandler(ICommandArgumentParser argumentParser) : 
             return false;
         }
 
-        var moveCommand = new MoveCommand(ship);
         command = new DelegateCommand(() =>
         {
             if (velocity is not null)
@@ -29,7 +28,9 @@ public sealed class MoveCommandHandler(ICommandArgumentParser argumentParser) : 
                 ship.Velocity = velocity;
             }
 
-            moveCommand.Execute();
+            // Move is an intent. Position changes are applied atomically by GameSession.StepTick,
+            // where arena bounds and ship-to-ship collisions are resolved for all ships together.
+            ship.IsActive = true;
         });
         return true;
     }

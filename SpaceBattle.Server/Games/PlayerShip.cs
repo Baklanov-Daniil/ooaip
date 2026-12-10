@@ -3,9 +3,10 @@ using SpaceBattle.Server.Contracts;
 
 namespace SpaceBattle.Server.Games;
 
-public sealed class PlayerShip(string playerId, int initialHp = 100) : IMoving, IRotating
+public sealed class PlayerShip(string playerId, int initialHp = 100, string? shipId = null) : IMoving, IRotating
 {
     public string PlayerId { get; } = playerId;
+    public string ShipId { get; } = string.IsNullOrWhiteSpace(shipId) ? "ship-1" : shipId;
     public Vector Position { get; set; } = new(0, 0);
     public Vector Velocity { get; set; } = new(0, 0);
     public Angle CurrentAngle { get; set; } = new(0, 8);

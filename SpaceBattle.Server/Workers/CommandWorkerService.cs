@@ -14,6 +14,7 @@ namespace SpaceBattle.Server.Workers;
 /// </summary>
 public sealed class CommandWorkerService(
     ICommandQueueConsumer queue,
+    IQueueDiagnostics queueDiagnostics,
     ICommandProcessor processor,
     ICommandStatusWriter statusWriter,
     IReadinessReporter readiness,
@@ -86,6 +87,7 @@ public sealed class CommandWorkerService(
         {
             await foreach (var command in reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
             {
+                queueDiagnostics.MarkDequeued(command);
                 await ProcessSingleCommandAsync(command, stoppingToken).ConfigureAwait(false);
             }
         }

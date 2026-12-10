@@ -46,6 +46,7 @@ builder.Services.AddSingleton<PartitionedCommandQueue>();
 builder.Services.AddSingleton<ICommandQueueState>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
 builder.Services.AddSingleton<ICommandEnqueuer>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
 builder.Services.AddSingleton<ICommandQueueConsumer>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
+builder.Services.AddSingleton<IQueueDiagnostics>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
 
 builder.Services.AddSingleton<InMemoryCommandStatusStore>();
 builder.Services.AddSingleton<ICommandStatusReader>(sp => sp.GetRequiredService<InMemoryCommandStatusStore>());
@@ -121,6 +122,28 @@ app.MapGet("/games/{gameId}", (string gameId, IGameStateReader stateReader) =>
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
     return Results.Ok(snapshot);
+});
+
+app.MapGet("/admin/queues", (IQueueDiagnostics queue, IGameStateReader stateReader, IRoutingTable routingTable) =>
+{
+    var games = stateReader.GetGameIds()
+        .Select(id => stateReader.TryGetSnapshot(id, out var snapshot)
+            ? new
+            {
+                game_id = id,
+                status = snapshot.Status,
+                tick = snapshot.Tick,
+                worker = routingTable.Resolve(id)
+            }
+            : null)
+        .Where(game => game is not null)
+        .ToArray();
+
+    return Results.Ok(new
+    {
+        workers = queue.GetDiagnostics(),
+        games
+    });
 });
 
 app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>

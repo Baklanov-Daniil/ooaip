@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpaceBattle Server - Admin</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #080b12; color: #e5e7eb; }
+    header { padding: 18px 24px; border-bottom: 1px solid #263244; display: flex; justify-content: space-between; gap: 16px; align-items: center; }
+    main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+    section { border: 1px solid #263244; background: #101722; margin-bottom: 20px; }
+    h1, h2 { margin: 0; font-weight: 650; }
+    h1 { font-size: 20px; } h2 { font-size: 15px; padding: 14px 16px; border-bottom: 1px solid #263244; }
+    .toolbar { display: flex; gap: 8px; align-items: center; }
+    button, a { border: 1px solid #3b82f6; background: #17335d; color: #fff; padding: 8px 12px; text-decoration: none; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; } th, td { padding: 10px 12px; border-bottom: 1px solid #263244; text-align: left; font-size: 13px; }
+    th { color: #93a4bd; font-weight: 500; } code { color: #67e8f9; }
+    .empty { padding: 18px; color: #93a4bd; }
+  </style>
+</head>
+<body>
+  <header><h1>SpaceBattle Server / Admin</h1><div class="toolbar"><span id="updated">-</span><button onclick="load()">Обновить</button><a href="/">Открыть бой</a></div></header>
+  <main>
+    <section><h2>Воркеры и очереди</h2><div id="workers" class="empty">Загрузка...</div></section>
+    <section><h2>Игры</h2><div id="games" class="empty">Загрузка...</div></section>
+  </main>
+  <script>
+    const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    async function load() {
+      const response = await fetch('/admin/queues', { cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json();
+      document.getElementById('updated').textContent = new Date().toLocaleTimeString();
+      document.getElementById('workers').innerHTML = data.workers.length === 0 ? '<div class="empty">Нет воркеров</div>' : `<table><thead><tr><th>Worker</th><th>Pending</th><th>Channel</th><th>Игры</th></tr></thead><tbody>${data.workers.map(w => `<tr><td>W#${w.partition}</td><td>${w.pendingCount}</td><td>${w.channelCount ?? '-'}</td><td>${w.games.map(g => `${escapeHtml(g.gameId)} (${g.pendingCount})`).join(', ') || '-'}</td></tr>`).join('')}</tbody></table>`;
+      document.getElementById('games').innerHTML = data.games.length === 0 ? '<div class="empty">Нет игр</div>' : `<table><thead><tr><th>Game</th><th>Status</th><th>Tick</th><th>Worker</th><th></th></tr></thead><tbody>${data.games.map(g => `<tr><td><code>${escapeHtml(g.game_id)}</code></td><td>${escapeHtml(g.status)}</td><td>${g.tick}</td><td>W#${g.worker ?? '-'}</td><td><a href="/?game=${encodeURIComponent(g.game_id)}">Открыть</a></td></tr>`).join('')}</tbody></table>`;
+    }
+    load(); setInterval(load, 2000);
+  </script>
+</body>
+</html>

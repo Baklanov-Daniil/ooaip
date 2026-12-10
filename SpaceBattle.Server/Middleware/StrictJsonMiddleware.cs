@@ -24,7 +24,7 @@ public sealed class StrictJsonMiddleware(
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
             RequireObject(root, "request");
-            RequireExactProperties(root, "username", "game_id", "command");
+            RequireProperties(root, ["username", "game_id", "command", "ship_id"], ["username", "game_id", "command"]);
 
             var usernameElement = root.GetProperty("username");
             var gameIdElement = root.GetProperty("game_id");
@@ -33,6 +33,13 @@ public sealed class StrictJsonMiddleware(
 
             var username = usernameElement.GetString();
             var gameId = gameIdElement.GetString();
+            string? shipId = null;
+            if (root.TryGetProperty("ship_id", out var shipIdElement))
+            {
+                if (shipIdElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(shipIdElement.GetString()))
+                    throw new JsonException("ship_id must be a non-empty string when provided.");
+                shipId = shipIdElement.GetString();
+            }
 
             var commandElement = root.GetProperty("command");
             RequireObject(commandElement, "command");
@@ -57,7 +64,8 @@ public sealed class StrictJsonMiddleware(
             var envelope = new CommandEnvelope(
                 username,
                 gameId,
-                new CommandPayload(commandType, argsElement.Clone()));
+                new CommandPayload(commandType, argsElement.Clone()),
+                shipId);
 
             State(context).Envelope = envelope;
         }
@@ -78,17 +86,24 @@ public sealed class StrictJsonMiddleware(
     }
 
     private static void RequireExactProperties(JsonElement element, params string[] expectedNames)
+        => RequireProperties(element, expectedNames, expectedNames);
+
+    private static void RequireProperties(
+        JsonElement element,
+        IReadOnlyCollection<string> allowedNames,
+        IReadOnlyCollection<string> requiredNames)
     {
-        var expected = new HashSet<string>(expectedNames, StringComparer.Ordinal);
+        var allowed = new HashSet<string>(allowedNames, StringComparer.Ordinal);
+        var required = new HashSet<string>(requiredNames, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var property in element.EnumerateObject())
         {
-            if (!expected.Contains(property.Name) || !seen.Add(property.Name))
+            if (!allowed.Contains(property.Name) || !seen.Add(property.Name))
                 throw new JsonException($"Unexpected or duplicate property '{property.Name}'.");
         }
 
-        if (seen.Count != expected.Count)
+        if (required.Any(name => !seen.Contains(name)))
             throw new JsonException("Missing required property.");
     }
 }

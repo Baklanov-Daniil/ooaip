@@ -80,12 +80,15 @@ public sealed class GameSession
 
     public bool HasParticipant(string username) => _participants.Contains(username);
 
-    public PlayerShip GetShip(string username)
+    public PlayerShip GetShip(string username, string? shipId = null)
     {
         if (!_ships.TryGetValue(username, out var ship))
             throw new InvalidOperationException($"Player '{username}' does not belong to game '{GameId}'.");
 
-        return ship;
+        if (shipId is null || string.Equals(ship.ShipId, shipId, StringComparison.Ordinal))
+            return ship;
+
+        throw new InvalidOperationException($"Ship '{shipId}' does not belong to player '{username}' in game '{GameId}'.");
     }
 
     public void AdvanceVersion(long sequence)
@@ -145,6 +148,8 @@ public sealed class GameSession
             new MoveCommand(ship).Execute();
             BounceAtArenaBounds(ship);
         }
+
+        ResolveShipCollisions(previousPositions);
 
         // 2. Move all projectiles and check collisions using SpaceBattle.Lib.CollisionMath.
         for (var i = _projectiles.Count - 1; i >= 0; i--)
@@ -289,6 +294,47 @@ public sealed class GameSession
         {
             ship.Position = new Vector(x, y);
             ship.Velocity = new Vector(vx, vy);
+        }
+    }
+
+    private void ResolveShipCollisions(IReadOnlyDictionary<string, Vector> previousPositions)
+    {
+        const int collisionRadius = 2;
+
+        for (var leftIndex = 0; leftIndex < _participantOrder.Count; leftIndex++)
+        {
+            var left = _ships[_participantOrder[leftIndex]];
+            if (!left.IsAlive)
+                continue;
+
+            for (var rightIndex = leftIndex + 1; rightIndex < _participantOrder.Count; rightIndex++)
+            {
+                var right = _ships[_participantOrder[rightIndex]];
+                if (!right.IsAlive)
+                    continue;
+
+                var dx = right.Position[0] - left.Position[0];
+                var dy = right.Position[1] - left.Position[1];
+                if (dx * dx + dy * dy > collisionRadius * collisionRadius)
+                    continue;
+
+                // Restore both ships to their last valid positions. This keeps collision handling
+                // deterministic and prevents overlapping hulls without introducing a second writer.
+                left.Position = previousPositions[left.PlayerId];
+                right.Position = previousPositions[right.PlayerId];
+                left.Velocity = new Vector(0, 0);
+                right.Velocity = new Vector(0, 0);
+                left.IsActive = false;
+                right.IsActive = false;
+
+                RecordEvent(
+                    "collision",
+                    left.PlayerId,
+                    right.PlayerId,
+                    left.Position[0],
+                    left.Position[1],
+                    $"{left.PlayerId} and {right.PlayerId} collided; both ships were stopped.");
+            }
         }
     }
 

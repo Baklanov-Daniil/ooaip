@@ -26,3 +26,7 @@
 ## Где смотреть реализацию
 
 `SpaceBattle.Server/Middleware/`, `SpaceBattle.Server/Program.cs`.
+
+Игровые команды, принятые HTTP-границей, только добавляются в bounded queue. Изменение
+позиции и разрешение столкновений выполняются worker-ом внутри `GameSession.StepTick`,
+поэтому остановка auto-tick не позволяет HTTP-запросу обойти simulation step.
