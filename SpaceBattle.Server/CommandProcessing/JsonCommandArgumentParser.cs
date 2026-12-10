@@ -56,7 +56,7 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
 
         if (args.TryGetProperty("delta", out var deltaElement))
         {
-            if (!deltaElement.TryGetInt32(out var delta))
+            if (!TryGetInt32Value(deltaElement, out var delta))
             {
                 error = "Argument 'delta' must be a 32-bit integer.";
                 return false;
@@ -71,8 +71,8 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
         if (hasNumerator || hasDenominator)
         {
             if (!hasNumerator || !hasDenominator ||
-                !numElement.TryGetInt32(out var numerator) ||
-                !denElement.TryGetInt32(out var denominator) ||
+                !TryGetInt32Value(numElement, out var numerator) ||
+                !TryGetInt32Value(denElement, out var denominator) ||
                 denominator <= 0)
             {
                 error = "Arguments 'numerator' and positive 'denominator' must both be provided as 32-bit integers.";
@@ -110,6 +110,17 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
         return true;
     }
 
+    /// <summary>
+    /// Safe wrapper: JsonElement.TryGetInt32 throws InvalidOperationException when the element is
+    /// not a JSON number (e.g. a string), so the kind must be checked first. Untrusted command
+    /// arguments must produce a validation error, never an unhandled exception.
+    /// </summary>
+    private static bool TryGetInt32Value(JsonElement element, out int value)
+    {
+        value = 0;
+        return element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out value);
+    }
+
     private static bool TryParseInt2Array(JsonElement element, string name, out Vector? vector, out string? error)
     {
         vector = null;
@@ -121,7 +132,7 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
             return false;
         }
 
-        if (!element[0].TryGetInt32(out var x) || !element[1].TryGetInt32(out var y))
+        if (!TryGetInt32Value(element[0], out var x) || !TryGetInt32Value(element[1], out var y))
         {
             error = $"Argument '{name}' elements must be 32-bit integers.";
             return false;
@@ -140,7 +151,7 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
         var hasDy = args.TryGetProperty("dy", out var dyElement);
         if (hasDx || hasDy)
         {
-            if (!hasDx || !hasDy || !dxElement.TryGetInt32(out var dx) || !dyElement.TryGetInt32(out var dy))
+            if (!hasDx || !hasDy || !TryGetInt32Value(dxElement, out var dx) || !TryGetInt32Value(dyElement, out var dy))
             {
                 error = "Arguments 'dx' and 'dy' must both be provided as 32-bit integers.";
                 return false;

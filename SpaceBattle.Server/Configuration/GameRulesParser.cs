@@ -41,7 +41,7 @@ public static class GameRulesParser
         if (root.TryGetProperty("tick", out var tickElement))
         {
             if (!RequireProperties(tickElement, "interval_ms") ||
-                !tickElement.GetProperty("interval_ms").TryGetInt32(out var intervalMs) || intervalMs <= 0)
+                !TryGetInt32Value(tickElement.GetProperty("interval_ms"), out var intervalMs) || intervalMs <= 0)
             {
                 error ??= "tick.interval_ms must be a positive 32-bit integer.";
                 return false;
@@ -54,8 +54,8 @@ public static class GameRulesParser
         if (root.TryGetProperty("arena", out var arenaElement))
         {
             if (!RequireProperties(arenaElement, "half_width", "half_height") ||
-                !arenaElement.GetProperty("half_width").TryGetInt32(out var halfWidth) || halfWidth <= 0 ||
-                !arenaElement.GetProperty("half_height").TryGetInt32(out var halfHeight) || halfHeight <= 0)
+                !TryGetInt32Value(arenaElement.GetProperty("half_width"), out var halfWidth) || halfWidth <= 0 ||
+                !TryGetInt32Value(arenaElement.GetProperty("half_height"), out var halfHeight) || halfHeight <= 0)
             {
                 error ??= "arena.half_width and arena.half_height must be positive 32-bit integers.";
                 return false;
@@ -68,8 +68,8 @@ public static class GameRulesParser
         if (root.TryGetProperty("ship", out var shipElement))
         {
             if (!RequireProperties(shipElement, "initial_hp", "fire_cooldown_ticks") ||
-                !shipElement.GetProperty("initial_hp").TryGetInt32(out var initialHp) || initialHp <= 0 ||
-                !shipElement.GetProperty("fire_cooldown_ticks").TryGetInt32(out var cooldown) || cooldown < 0)
+                !TryGetInt32Value(shipElement.GetProperty("initial_hp"), out var initialHp) || initialHp <= 0 ||
+                !TryGetInt32Value(shipElement.GetProperty("fire_cooldown_ticks"), out var cooldown) || cooldown < 0)
             {
                 error ??= "ship.initial_hp must be positive and ship.fire_cooldown_ticks must be a non-negative 32-bit integer.";
                 return false;
@@ -82,9 +82,9 @@ public static class GameRulesParser
         if (root.TryGetProperty("projectile", out var projectileElement))
         {
             if (!RequireProperties(projectileElement, "speed", "damage", "ttl_ticks") ||
-                !projectileElement.GetProperty("speed").TryGetInt32(out var speed) || speed <= 0 ||
-                !projectileElement.GetProperty("damage").TryGetInt32(out var damage) || damage <= 0 ||
-                !projectileElement.GetProperty("ttl_ticks").TryGetInt32(out var ttl) || ttl <= 0)
+                !TryGetInt32Value(projectileElement.GetProperty("speed"), out var speed) || speed <= 0 ||
+                !TryGetInt32Value(projectileElement.GetProperty("damage"), out var damage) || damage <= 0 ||
+                !TryGetInt32Value(projectileElement.GetProperty("ttl_ticks"), out var ttl) || ttl <= 0)
             {
                 error ??= "projectile.speed, projectile.damage and projectile.ttl_ticks must be positive 32-bit integers.";
                 return false;
@@ -98,8 +98,8 @@ public static class GameRulesParser
         {
             if (!RequireProperties(fuelElement, "enabled", "initial", "burn_per_move") ||
                 fuelElement.GetProperty("enabled").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                !fuelElement.GetProperty("initial").TryGetInt32(out var initial) || initial < 0 ||
-                !fuelElement.GetProperty("burn_per_move").TryGetInt32(out var burn) || burn < 0)
+                !TryGetInt32Value(fuelElement.GetProperty("initial"), out var initial) || initial < 0 ||
+                !TryGetInt32Value(fuelElement.GetProperty("burn_per_move"), out var burn) || burn < 0)
             {
                 error ??= "fuel.enabled must be a boolean; fuel.initial and fuel.burn_per_move must be non-negative 32-bit integers.";
                 return false;
@@ -111,7 +111,7 @@ public static class GameRulesParser
         int? shipCollisionDamage = null;
         if (root.TryGetProperty("ship_collision_damage", out var collisionElement))
         {
-            if (!collisionElement.TryGetInt32(out var collisionDamage) || collisionDamage < 0)
+            if (!TryGetInt32Value(collisionElement, out var collisionDamage) || collisionDamage < 0)
             {
                 error = "ship_collision_damage must be a non-negative 32-bit integer.";
                 return false;
@@ -201,13 +201,25 @@ public static class GameRulesParser
         return expectedSet.IsSubsetOf(element.EnumerateObject().Select(p => p.Name));
     }
 
+
+    /// <summary>
+    /// Safe wrapper: JsonElement.TryGetInt32 throws InvalidOperationException when the element is
+    /// not a JSON number (e.g. a string), so the kind must be checked first. An uploaded rules
+    /// file must produce a validation error, never an unhandled exception.
+    /// </summary>
+    private static bool TryGetInt32Value(JsonElement element, out int value)
+    {
+        value = 0;
+        return element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out value);
+    }
+
     private static bool TryGetOptionalPositiveInt(JsonElement element, string name, out int? value)
     {
         value = null;
         if (!element.TryGetProperty(name, out var property))
             return true;
 
-        if (!property.TryGetInt32(out var parsed) || parsed <= 0)
+        if (!TryGetInt32Value(property, out var parsed) || parsed <= 0)
             return false;
 
         value = parsed;

@@ -118,3 +118,34 @@
   правила+топливо, невалидные правила, админ-стейт), обновлены конструкторы в
   `ServerQueueAndShutdownTests`.
 * Архитектурное решение зафиксировано в `docs/adr/ADR-09-fleets-rules-and-admin.md`.
+
+## 5) Порог покрытия 90% и баг строгих парсеров (CI `Coverage comment`)
+
+Шаг `bibipkins/dotnet-test-reporter` в CI падал с `Error: Coverage Failed`: суммарное
+покрытие было **88.53%** при пороге **90%** (`.github/workflows/ci.yml`,
+`coverage-threshold: 90`). Раньше этот шаг не выполнялся, потому что пайплайн умирал
+раньше — на нестабильных тестах из раздела 0.
+
+Исправление — честное, без занижения порога: покрытие поднято до **94.04%**
+(branch coverage 84.3%) за счёт новых детерминированных юнит-тестов
+(`SpaceBattle.Tests/ServerRulesAndParsingTests.cs`, 79 тестов, без хоста и HTTP):
+
+* `GameRulesParser` — полный happy-path по всем секциям и все ветки отказов
+  (пустой файл, невалидный JSON, не-объект, неизвестные свойства, плохие значения
+  каждой секции, невалидные objects-оверрайды);
+* `JsonCommandArgumentParser` — все четыре метода по всем веткам
+  (velocity/direction из массива и dx/dy, delta и numerator/denominator, ship_id);
+* `ServerOptionsValidator` — дефолты проходят, отсутствующие секции и все
+  невалидные значения конфигурации отбиваются;
+* обработчики `Fire`/`Thrust`/`Move`/`Rotate` — ветки отказа (уничтоженный корабль,
+  кулдаун, нулевое направление, кривые аргументы) и clamp скорости к `MAX_VEL`.
+
+Попутно новые тесты вскрыли **реальный баг**: `JsonElement.TryGetInt32` бросает
+`InvalidOperationException` (а не возвращает `false`), если в JSON пришла строка
+вместо числа. То есть rules-файл `{"tick": {"interval_ms": "fast"}}` или команда
+`{"dx": 1, "dy": "two"}` роняли запрос необработанным исключением (500) вместо
+валидационной ошибки (400). Исправлено безопасной обёрткой
+`TryGetInt32Value` (проверка `ValueKind == Number` перед `TryGetInt32`) в
+`GameRulesParser` и `JsonCommandArgumentParser` — юзерский ввод теперь всегда
+получает осмысленную 400-ю ошибку с текстом проблемы.
+
