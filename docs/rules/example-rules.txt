@@ -1,0 +1,13 @@
+{
+  "tick": { "interval_ms": 120 },
+  "arena": { "half_width": 22, "half_height": 14 },
+  "ship": { "initial_hp": 100, "fire_cooldown_ticks": 3 },
+  "projectile": { "speed": 3, "damage": 20, "ttl_ticks": 20 },
+  "fuel": { "enabled": true, "initial": 30, "burn_per_move": 2 },
+  "ship_collision_damage": 10,
+  "objects": {
+    "player1": { "initial_hp": 120 },
+    "player2": { "fuel": 40 },
+    "player1-2": { "initial_hp": 80 }
+  }
+}

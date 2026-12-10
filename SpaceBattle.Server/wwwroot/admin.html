@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpaceBattle Server — Админ-панель</title>
+  <style>
+    :root {
+      --bg: #070b16;
+      --panel: #0f162c;
+      --panel-2: #162040;
+      --border: #253463;
+      --text: #eaf0ff;
+      --muted: #8ea2cf;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --green: #22c55e;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at 20% 0%, #152148 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: rgba(12, 18, 38, 0.94);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.4px;
+    }
+
+    .status-dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 10px var(--red);
+      transition: all 0.2s;
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .status-dot.warn { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+
+    .metrics { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .pill strong { color: var(--text); }
+
+    .url-bar { display: flex; gap: 6px; align-items: center; }
+    .url-bar input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-family: var(--mono);
+      font-size: 12px;
+      width: 195px;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.06s, background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #203060; border-color: #3f5aa8; }
+    button:active { transform: scale(0.98); }
+    button.small { padding: 5px 9px; font-size: 11.5px; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.battle {
+      background: linear-gradient(135deg, #0284c7, #7c3aed);
+      border-color: #818cf8;
+      color: #fff;
+      font-weight: 700;
+    }
+
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 14px 18px 18px;
+      max-width: 1280px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(22, 32, 64, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+    }
+
+    .table-wrap { overflow-x: auto; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 12px;
+      min-width: 720px;
+    }
+
+    th, td {
+      padding: 8px 10px;
+      text-align: left;
+      border-bottom: 1px solid rgba(37, 52, 99, 0.55);
+      white-space: nowrap;
+    }
+    th {
+      color: var(--muted);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: rgba(10, 16, 34, 0.5);
+      position: sticky;
+      top: 0;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.05); }
+
+    .bar {
+      width: 130px;
+      height: 8px;
+      background: #1b2547;
+      border-radius: 999px;
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 7px;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      transition: width 0.3s ease-out;
+    }
+    .bar-fill.hot { background: linear-gradient(90deg, #d97706, #fbbf24); }
+    .bar-fill.full { background: linear-gradient(90deg, #b91c1c, #ef4444); }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .b-ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .b-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .b-part { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
+    .b-done { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+
+    .muted { color: var(--muted); }
+    .ok { color: #4ade80; }
+    .err { color: #fca5a5; }
+
+    .hint { padding: 10px 14px; color: var(--muted); font-size: 12px; }
+
+    @media (max-width: 640px) {
+      main { padding: 10px; }
+      .url-bar input { width: 130px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="status-dot"></span>
+      <span>SpaceBattle.Server — Админ-панель воркеров</span>
+    </div>
+
+    <div class="metrics">
+      <div class="pill">Ready: <strong id="mReady">—</strong></div>
+      <div class="pill">Workers: <strong id="mWorkers">—</strong></div>
+      <div class="pill">Игр: <strong id="mGames">—</strong></div>
+      <div class="pill">Обновлено: <strong id="mTime">—</strong></div>
+    </div>
+
+    <div class="url-bar">
+      <input id="baseUrl" type="text" value="" />
+      <button class="small" onclick="refresh(true)">Обновить</button>
+      <button class="small battle" onclick="location.href='/'">⚔️ На арену</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Воркеры и очереди команд</span>
+        <span class="muted" style="font-size:11px;">глубина очереди, загруженность и статистика обработки на каждую партицию</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Воркер</th>
+              <th>Очередь</th>
+              <th>Заполненность</th>
+              <th>Поступило</th>
+              <th>Обработано</th>
+              <th>Отклонов</th>
+              <th>Ошибок</th>
+              <th>Загруженность</th>
+              <th>Последняя команда</th>
+            </tr>
+          </thead>
+          <tbody id="workersBody">
+            <tr><td colspan="9" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Игры по воркерам</span>
+        <span class="muted" style="font-size:11px;">каждая игра закреплена за одной партицией (FNV-1a hash) — нажмите «Открыть бой», чтобы посмотреть текущее состояние</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Игра</th>
+              <th>Воркер</th>
+              <th>Статус</th>
+              <th>Тик</th>
+              <th>AutoTick</th>
+              <th>Топливо</th>
+              <th>Участники</th>
+              <th>Кораблей</th>
+              <th>Очередь воркера</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="gamesBody">
+            <tr><td colspan="10" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="hint">
+      Страница автоматически опрашивает <code>GET /admin/state</code> раз в секунду.
+      «Загруженность» — доля времени воркера в активной обработке команд;
+      «Заполненность» — текущая глубина очереди от её ёмкости.
+    </div>
+  </main>
+
+  <script>
+    const baseUrlInput = document.getElementById('baseUrl');
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      baseUrlInput.value = window.location.origin;
+    } else {
+      baseUrlInput.value = 'http://localhost:5080';
+    }
+
+    function apiBase() {
+      return baseUrlInput.value.trim().replace(/\/+$/, '');
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '<span class="muted">—</span>';
+      try {
+        return new Date(iso).toLocaleTimeString();
+      } catch {
+        return escapeHtml(iso);
+      }
+    }
+
+    function queueBar(depth, capacity) {
+      const pct = capacity > 0 ? Math.min(100, Math.round((depth / capacity) * 100)) : 0;
+      const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
+      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${depth}/${capacity}`;
+    }
+
+    function utilBar(util) {
+      const pct = Math.round(util * 100);
+      const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
+      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${pct}%`;
+    }
+
+    function renderWorkers(admin) {
+      const body = document.getElementById('workersBody');
+      if (!admin.partitions || admin.partitions.length === 0) {
+        body.innerHTML = '<tr><td colspan="9" class="muted">Нет данных</td></tr>';
+        return;
+      }
+      body.innerHTML = admin.partitions.map(p => `
+        <tr>
+          <td><span class="badge b-part">W#${p.index}</span></td>
+          <td>${p.queue_depth}</td>
+          <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
+          <td>${p.enqueued_total}</td>
+          <td class="ok">${p.processed_total}</td>
+          <td class="${p.rejected_total > 0 ? 'err' : ''}">${p.rejected_total}</td>
+          <td class="${p.failed_total > 0 ? 'err' : ''}">${p.failed_total}</td>
+          <td>${utilBar(p.utilization)}</td>
+          <td>${fmtTime(p.last_processed_at)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function renderGames(admin) {
+      const body = document.getElementById('gamesBody');
+      if (!admin.games || admin.games.length === 0) {
+        body.innerHTML = '<tr><td colspan="10" class="muted">Игр нет — создайте игру на арене</td></tr>';
+        return;
+      }
+      const partitionByIdx = new Map((admin.partitions || []).map(p => [p.index, p]));
+      body.innerHTML = admin.games.map(g => {
+        const part = partitionByIdx.get(g.partition);
+        const depth = part ? `${part.queue_depth}/${part.queue_capacity}` : '—';
+        const statusBadge = g.status === 'in_progress'
+          ? '<span class="badge b-ok">идёт</span>'
+          : '<span class="badge b-done">завершена</span>';
+        return `
+        <tr>
+          <td><strong>${escapeHtml(g.game_id)}</strong></td>
+          <td><span class="badge b-part">W#${g.partition}</span></td>
+          <td>${statusBadge}</td>
+          <td>${g.tick}</td>
+          <td>${g.auto_tick ? '<span class="ok">ON</span>' : '<span class="muted">off</span>'}</td>
+          <td>${g.fuel_enabled ? '<span class="ok">ON</span>' : '<span class="muted">off</span>'}</td>
+          <td>${(g.participants || []).map(escapeHtml).join(', ')}</td>
+          <td>${g.ship_count}</td>
+          <td>${depth}</td>
+          <td><button class="small primary" onclick="openBattle('${escapeHtml(g.game_id)}')">Открыть бой</button></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function openBattle(gameId) {
+      location.href = `/index.html?game=${encodeURIComponent(gameId)}`;
+    }
+
+    let refreshing = false;
+    async function refresh(manual = false) {
+      if (refreshing) return;
+      refreshing = true;
+      const dot = document.getElementById('statusDot');
+      try {
+        const res = await fetch(`${apiBase()}/admin/state`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const admin = await res.json();
+
+        document.getElementById('mReady').textContent = admin.ready ? 'ready' : 'not_ready';
+        document.getElementById('mWorkers').textContent = `${admin.worker_count} × ${admin.capacity_per_worker}`;
+        document.getElementById('mGames').textContent = (admin.games || []).length;
+        document.getElementById('mTime').textContent = new Date().toLocaleTimeString();
+        dot.className = 'status-dot ' + (admin.ready ? 'ok' : 'warn');
+
+        renderWorkers(admin);
+        renderGames(admin);
+      } catch (err) {
+        dot.className = 'status-dot';
+        document.getElementById('mReady').textContent = 'offline';
+        if (manual) alert('Не удалось получить /admin/state: ' + err);
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

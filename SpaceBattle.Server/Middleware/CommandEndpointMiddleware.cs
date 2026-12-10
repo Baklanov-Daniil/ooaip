@@ -1,0 +1,119 @@
+using SpaceBattle.Server.CommandProcessing;
+using SpaceBattle.Server.Contracts;
+using SpaceBattle.Server.Queues;
+using SpaceBattle.Server.Routing;
+
+namespace SpaceBattle.Server.Middleware;
+
+public sealed class CommandEndpointMiddleware(
+    RequestDelegate next,
+    ICommandEnqueuer enqueuer,
+    ISequenceGenerator sequenceGenerator,
+    IRoutingTable routingTable,
+    ICommandStatusWriter statusWriter,
+    TimeProvider timeProvider,
+    ILogger<CommandEndpointMiddleware> logger) : ServerMiddlewareBase(next)
+{
+    public async Task InvokeAsync(HttpContext context)
+    {
+        if (!IsCommandPath(context))
+        {
+            await Next(context);
+            return;
+        }
+
+        if (!HttpMethods.IsPost(context.Request.Method))
+        {
+            context.Response.Headers.Allow = HttpMethods.Post;
+            await WriteErrorAsync(context, StatusCodes.Status405MethodNotAllowed, "Method not allowed");
+            return;
+        }
+
+        if (!enqueuer.IsAccepting)
+        {
+            logger.LogWarning("Rejected command: server is shutting down");
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+            return;
+        }
+
+        var envelope = State(context).Envelope!;
+        var commandId = Guid.NewGuid().ToString("N");
+        var sequence = sequenceGenerator.Next();
+        var partition = routingTable.Resolve(envelope.GameId);
+        var queuedCommand = new QueuedCommand(
+            commandId,
+            sequence,
+            partition,
+            envelope,
+            timeProvider.GetUtcNow());
+
+        // Register Queued state before writing to the channel so the worker never races ahead of registration.
+        statusWriter.RegisterQueued(queuedCommand);
+
+        var outcome = await enqueuer.EnqueueAsync(queuedCommand, context.RequestAborted);
+        switch (outcome)
+        {
+            case QueueEnqueueOutcome.Enqueued:
+                logger.LogInformation(
+                    "Accepted command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}, partition={Partition})",
+                    commandId,
+                    sequence,
+                    envelope.GameId,
+                    envelope.Command.Type,
+                    partition);
+
+                var statusUrl = $"/commands/{commandId}";
+                context.Response.StatusCode = StatusCodes.Status202Accepted;
+                context.Response.Headers.Location = statusUrl;
+
+                var response = new CommandAcceptedResponse(
+                    commandId,
+                    sequence,
+                    partition,
+                    "queued",
+                    statusUrl);
+
+                try
+                {
+                    await context.Response.WriteAsJsonAsync(response, context.RequestAborted);
+                }
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+                {
+                    // Command is already accepted and enqueued; background worker will complete it.
+                    logger.LogInformation(
+                        "Client disconnected after command {CommandId} (game={GameId}) was enqueued",
+                        commandId,
+                        envelope.GameId);
+                }
+                return;
+
+            case QueueEnqueueOutcome.QueueFull:
+                statusWriter.Remove(commandId);
+                logger.LogWarning(
+                    "Rejected command {CommandId} (game={GameId}, type={CommandType}): partition {Partition} queue is full",
+                    commandId,
+                    envelope.GameId,
+                    envelope.Command.Type,
+                    partition);
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Command queue is full", retryAfterSeconds: 1);
+                return;
+
+            case QueueEnqueueOutcome.ShuttingDown:
+                statusWriter.Remove(commandId);
+                logger.LogWarning(
+                    "Rejected command {CommandId} (game={GameId}): server is shutting down",
+                    commandId,
+                    envelope.GameId);
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+                return;
+
+            case QueueEnqueueOutcome.ClientCancelled:
+                statusWriter.Remove(commandId);
+                logger.LogInformation(
+                    "Dropped command {CommandId} (game={GameId}) before enqueue due to client cancellation",
+                    commandId,
+                    envelope.GameId);
+                return;
+        }
+    }
+}

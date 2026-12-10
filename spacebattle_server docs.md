@@ -1,0 +1,364 @@
+# Документация сервера `SpaceBattle.Server`
+
+## 1. Назначение и технологический стек
+
+`SpaceBattle.Server` — HTTP-сервер многопользовательской игры SpaceBattle. Сервер принимает игровые команды по REST/JSON (в том числе параллельно от нескольких ИИ-агентов), выполняет многоступенчатую проверку входящих запросов, ограничивает нагрузку и асинхронно исполняет доменную логику из библиотеки `SpaceBattle.Lib` в фоновых worker-ах с поддержкой синхронизированного игрового цикла (Tick Loop).
+
+* **Язык и платформа:** C#, `.NET 10` (`net10.0`, `Nullable=enable`, `ImplicitUsings=enable`)
+* **HTTP-сервер:** ASP.NET Core / Kestrel (`Microsoft.NET.Sdk.Web`, minimal hosting + статическая 2D-панель мониторинга)
+* **Асинхронность и очереди:** `System.Threading.Channels` (`Channel<T>`), `BackgroundService`, `PeriodicTimer`, `CancellationToken`, `TimeProvider`
+* **Конфигурация и DI:** `Microsoft.Extensions.Options` (`IOptions<T>`, `IValidateOptions<T>`, `ValidateOnStart`), встроенный DI-контейнер ASP.NET Core
+* **Игровая библиотека:** `<ProjectReference>` на `SpaceBattle.Lib` (`MoveCommand`, `RotateCommand`, `NullCommand`, `DelegateCommand`, `CollisionMath`, `Vector`, `Angle`, `IMoving`, `IRotating`) без сторонних NuGet-пакетов
+* **Тестирование:** `xUnit`, `Moq`, `Microsoft.AspNetCore.Mvc.Testing` (`WebApplicationFactory<Program>`)
+* **Внешний ИИ-клиент:** Python 3 (`scripts/ai_battle_demo.py`, только стандартная библиотека)
+
+---
+
+## 2. Архитектура и структура проекта
+
+Код разделён по областям ответственности. HTTP-слой полностью изолирован от игровой бизнес-логики и взаимодействует с очередью, реестром игр и хранилищем статусов исключительно через узкие ролевые интерфейсы. `Program.cs` выступает в роли **Composition Root** — в нём сосредоточены связывание конфигурации, регистрация зависимостей в DI, сборка конвейера middleware и декларация HTTP endpoints.
+
+```text
+SpaceBattle.Server/
+├── Configuration/               # Секции настроек (включая SimulationOptions), валидатор, Kestrel
+├── Contracts/                   # HTTP DTO, конверты команд, статусы, снимки арены (GameArenaContracts)
+├── Middleware/                  # Конвейер обработки и валидации HTTP-запросов
+├── Queues/                      # Партиционированная ограниченная очередь, генератор ack и диагностика очередей
+├── Workers/                     # CommandWorkerService, GameTickService (per-game интервалы) и WorkerDiagnosticsState
+├── Games/                       # Игровые сессии, флот (PlayerShip по ship_id), правила (GameRulesAdapter/GameSessionSpec), реестр
+├── CommandProcessing/           # Диспетчер команд, парсер аргументов, хранилище статусов
+│   ├── Handlers/                # Пользовательские команды (Start, Stop, Move, Rotate, NoOp, Thrust, Fire)
+│   └── SystemHandlers/          # Системные команды (Tick, ResetArena, SetAutoTick)
+├── Games/                       # Игровые сессии, корабли (IMoving, IRotating), снаряды (Projectile), реестр
+├── RateLimiting/                # Per-player Token Bucket с TTL и LRU-вытеснением
+├── Routing/                     # Детерминированная маршрутизация game_id -> partition
+├── Health/                      # Состояние готовности worker-ов для /ready
+├── wwwroot/index.html           # 2D-арена, создание игры с файлом правил и селектор корабля флота
+├── wwwroot/admin.html           # Админ-панель воркеров (очереди, загруженность, игры)
+├── appsettings.json             # Конфигурация по умолчанию
+└── Program.cs                   # Composition Root (DI + HTTP pipeline + endpoints)
+```
+
+### Ответственность подсистем
+
+| Подсистема | Ключевые типы | Ответственность |
+| :--- | :--- | :--- |
+| **Configuration** | `ServerOptions`, `SimulationOptions`, `ServerOptionsValidator`, `KestrelServerOptionsSetup` | Загрузка структурированных параметров, проверка граничных условий при запуске, передача порта и `MaxRequestBodySize` в Kestrel |
+| **Contracts** | `CommandEnvelope`, `QueuedCommand`, `CommandAcceptedResponse`, `CommandStatusResponse`, `GameArenaContracts`, `ErrorResponse` | Контракты транспортного уровня, отделённые от доменных типов `SpaceBattle.Lib` |
+| **Middleware** | `UnhandledExceptionMiddleware` ... `CommandEndpointMiddleware` | Последовательная защита, чтение тела, строгая валидация JSON, проверка доступа, rate limiting и постановка в очередь |
+| **Routing** | `IRoutingTable`, `HashRoutingTable` | Детерминированное отображение `game_id` в номер партиции $[0, \text{WorkerCount} - 1]$ (32-битный FNV-1a) |
+| **Queues** | `ICommandEnqueuer`, `ICommandQueueConsumer`, `ICommandQueueState`, `PartitionedCommandQueue`, `MonotonicSequenceGenerator` | Ограниченная буферизация команд по партициям, backpressure (`Reject` / `Wait`), монотонная нумерация `ack` |
+| **Workers** | `CommandWorkerService`, `GameTickService` | Потребление партиций (1 async-loop на 1 партицию), периодическая отправка системных тиков (`PeriodicTimer`), изоляция ошибок, корректный drain при остановке |
+| **CommandProcessing** | `ICommandProcessor`, `GameCommandProcessor`, `IGameCommandHandler`, `ISystemCommandDispatcher`, `ISystemCommandHandler`, `JsonCommandArgumentParser`, `InMemoryCommandStatusStore` | Разбор аргументов, создание и запуск команд `SpaceBattle.Lib`, обработка системных команд арены, фиксация жизненного цикла команд |
+| **Games** | `IGameRegistry`, `IGameAccessValidator`, `IGameSessionReader`, `IGameStateReader`, `IAutoTickGameProvider`, `InMemoryGameRegistry`, `GameSession`, `PlayerShip`, `Projectile` | Хранение активных матчей, участников, кораблей (HP, позиция, скорость, угол, перезарядка), снарядов, событий тика и lock-free публикация `GameStateSnapshot` |
+| **RateLimiting** | `IRateLimiter`, `TokenBucketRateLimiter` | Ограничение частоты команд на каждого игрока по монотонным часам с очисткой по TTL и LRU |
+| **Health** | `IReadinessReader`, `IReadinessReporter`, `ServerReadinessState` | Потокобезопасный индикатор активности фоновых worker-ов |
+
+---
+
+## 3. Жизненный цикл команды и порядок Middleware
+
+Полный путь обработки игровой команды через сервер:
+
+```text
+HTTP POST /command (в т.ч. параллельно от нескольких ИИ-клиентов)
+  |
+  v
+[0] UseDefaultFiles / UseStaticFiles --> отдача 2D-панели wwwroot/index.html на GET /
+[1] UnhandledExceptionMiddleware     --> 500 JSON (без stack trace) / 413 от Kestrel / лог отмены
+[2] RequestStateMiddleware           --> инициализация RequestState в HttpContext.Items
+[3] ParsingConcurrencyMiddleware     --> лимит параллельного разбора (503 + Retry-After: 1 + Connection: close)
+[4] RequestBodyMiddleware            --> лимит размера (413) + таймаут чтения (408)
+[5] StrictJsonMiddleware             --> строгая схема JSON + args.Clone() (400)
+[6] GameValidationMiddleware         --> существование game_id (404)
+[7] ParticipantValidationMiddleware  --> принадлежность username к игре (403)
+[8] RateLimitMiddleware              --> per-player token bucket (429 + Retry-After)
+[9] CommandEndpointMiddleware        --> проверка метода (405), генерация command_id + ack + partition,
+  |                                      регистрация статуса Queued, запись в PartitionedCommandQueue
+  v
+HTTP 202 Accepted (command_id, ack, routing_hash, status: "queued", status_url, Location)
+  |
+  v (асинхронно в фоне)
+CommandWorkerService (partition N)  <--- также получает системные команды Tick / ResetArena / SetAutoTick
+  +-> status: Running
+  +-> GameCommandProcessor -> IGameCommandHandler / ISystemCommandDispatcher -> SpaceBattle.Lib
+  +-> GameSession.AdvanceVersion(sequence) + публикация неизменяемого GameStateSnapshot
+  +-> status: Succeeded (с ShipStateSnapshot) | Failed (с безопасным error) | Cancelled
+```
+
+### Обоснование порядка Middleware
+
+1. **`UseDefaultFiles` и `UseStaticFiles` стоят в начале**, чтобы запросы к статической 2D-панели (`GET /`, `GET /index.html`) обслуживались напрямую без попадания в `MapFallback`.
+2. **`UnhandledExceptionMiddleware` стоит первым в API-цепочке**, чтобы перехватить любое исключение в последующих слоях (включая `BadHttpRequestException` от Kestrel при превышении лимита тела) и вернуть стабильный JSON `{"error": "..."}` без раскрытия внутренних сообщений и трассировок стека.
+3. **`ParsingConcurrencyMiddleware` стоит до `RequestBodyMiddleware`**, чтобы отсекать перегрузку *до* выделения буферов и чтения сетевого потока.
+4. **`RequestBodyMiddleware` стоит до `StrictJsonMiddleware`**, гарантируя, что JSON-парсер никогда не получит неограниченный по размеру или бесконечно зависший поток.
+5. **`StrictJsonMiddleware` клонирует `args` (`argsElement.Clone()`)** перед освобождением `JsonDocument`, чтобы фоновый worker мог безопасно читать аргументы после завершения HTTP-запроса.
+6. **`GameValidationMiddleware` и `ParticipantValidationMiddleware` стоят до `RateLimitMiddleware`**: неизвестные пользователи и запросы в несуществующие игры отклоняются до обращения к `TokenBucketRateLimiter` и не могут заполнить таблицу бакетов.
+7. **`RateLimitMiddleware` стоит до `CommandEndpointMiddleware`**: отклонённые по лимиту запросы не расходуют монотонные номера `ack`, не создают записи в хранилище статусов и не занимают слоты очереди.
+8. **Фильтрация маршрута:** этапы 3–8 применяются только к `POST /command`, поэтому `GET /health`, `GET /ready`, `GET /commands/{commandId}` и `GET /games/{gameId}` работают без накладных расходов и не блокируются проверками тела.
+
+---
+
+## 4. Соответствие принципам SOLID
+
+Архитектура `SpaceBattle.Server` построена со строгим соблюдением всех пяти принципов SOLID (подробно зафиксировано в `docs/adr/ADR-07-solid-architecture-and-extensibility.md` и `ADR-08-realtime-tick-loop-and-parallel-ai.md`):
+
+### S — Single Responsibility Principle (Единственная ответственность)
+* Каждый этап HTTP-валидации выделен в отдельный класс middleware.
+* Конфигурация разбита на 7 тематических классов опций (включая `SimulationOptions`); проверка ограничений вынесена в `ServerOptionsValidator`, настройка Kestrel — в `KestrelServerOptionsSetup`.
+* Парсинг JSON-аргументов выделен в `JsonCommandArgumentParser`, создание каждой игровой команды — в свой класс в `CommandProcessing/Handlers/`, системные команды арены — в `CommandProcessing/SystemHandlers/`, генерация тиков — в `GameTickService`.
+
+### O — Open/Closed Principle (Открытость/закрытость)
+* `GameCommandProcessor` не содержит цепочек `if`/`switch` по типам команд. Он получает `IEnumerable<IGameCommandHandler>` из DI и индексирует обработчики по `CommandType` (с проверкой уникальности при старте).
+* Аналогично `SystemCommandDispatcher` расширяется через `IEnumerable<ISystemCommandHandler>` (`Tick`, `ResetArena`, `SetAutoTick`).
+* Новые игровые команды (`Thrust`, `Fire` и любые будущие) добавляются отдельным классом и одной строкой регистрации в `Program.cs` без правки существующего кода.
+
+### L — Liskov Substitution Principle (Подстановка Лисков)
+* Прикладные классы объявлены `sealed`, используется композиция вместо глубокого наследования.
+* `PlayerShip` и `Projectile` полноценно реализуют доменные контракты `SpaceBattle.Lib.IMoving` (и `IRotating` для корабля); `CommandWorkerService` и `GameTickService` соблюдают жизненный цикл `BackgroundService`.
+
+### I — Interface Segregation Principle (Разделение интерфейсов)
+Крупные подсистемы разделены на узкие ролевые интерфейсы:
+* **Очередь (`PartitionedCommandQueue`):** `ICommandQueueState` (`/ready`), `ICommandEnqueuer` (`CommandEndpointMiddleware`, `GameTickService`, endpoints управления ареной), `ICommandQueueConsumer` (`CommandWorkerService`).
+* **Статусы команд (`InMemoryCommandStatusStore`):** `ICommandStatusReader` (`GET /commands/{commandId}`), `ICommandStatusWriter` (middleware и worker).
+* **Реестр игр (`InMemoryGameRegistry`):** `IGameAccessValidator` (middleware), `IGameSessionReader` (`GameCommandProcessor`), `IGameStateReader` (`GET /games`, `GET /games/{gameId}`), `IAutoTickGameProvider` (`GameTickService`), `IGameRegistry` (`POST /games`).
+* **Готовность сервера (`ServerReadinessState`):** `IReadinessReader` (`/ready`), `IReadinessReporter` (`CommandWorkerService`).
+
+В `Program.cs` каждый конкретный сервис регистрируется один раз как `Singleton`, а его ролевые интерфейсы проецируются на тот же экземпляр.
+
+### D — Dependency Inversion Principle (Инверсия зависимостей)
+* Все middleware, `CommandWorkerService`, `GameTickService`, `GameCommandProcessor`, обработчики команд и endpoints зависят исключительно от интерфейсов. Конкретные реализации связываются только в `Program.cs`.
+
+---
+
+## 5. Конфигурация и валидация при запуске
+
+Все параметры загружаются единым способом через `AddOptions<ServerOptions>().BindConfiguration("Server").ValidateOnStart()` с валидатором `ServerOptionsValidator`. Поддерживаются `appsettings.json`, переменные окружения (`Server__Http__Port=5090`), аргументы командной строки (`--Server:Http:Port=5090`) и тестовая конфигурация.
+
+**Политика обновления:** динамическая перезагрузка конфигурации без рестарта не поддерживается. Изменения вступают в силу после перезапуска сервера. При невалидной конфигурации сервер завершает запуск с `OptionsValidationException` (или `InvalidOperationException` при некорректном значении перечисления).
+
+### Справочник параметров (`SpaceBattle.Server/appsettings.json`)
+
+| Параметр | По умолчанию | Допустимые значения | Назначение |
+| :--- | :--- | :--- | :--- |
+| `Server:Http:Port` | `5080` | $1 \le p \le 65535$ | TCP-порт, на котором слушает Kestrel (`ListenAnyIP`) |
+| `Server:Http:MaxBodyBytes` | `65536` | $> 0$ | Лимит размера тела HTTP-запроса (Kestrel и `RequestBodyMiddleware`) |
+| `Server:Http:ReadTimeoutMilliseconds` | `2000` | $> 0$ | Таймаут чтения тела запроса (мс) |
+| `Server:Http:MaxConcurrentParsing` | `64` | $> 0$ | Максимум одновременно разбираемых запросов `POST /command` |
+| `Server:Workers:WorkerCount` | `8` | $> 0$ | Число партиций очереди и параллельных async worker-ов |
+| `Server:Workers:ShutdownDrainTimeoutMilliseconds` | `5000` | $> 0$ | Максимальное время доработки буфера команд при остановке (мс) |
+| `Server:Queue:CapacityPerWorker` | `1024` | $> 0$ | Ёмкость ограниченного канала `Channel<QueuedCommand>` на одного worker-а |
+| `Server:Queue:FullPolicy` | `"Reject"` | `"Reject"` \| `"Wait"` | Политика при заполнении партиции очереди |
+| `Server:Queue:EnqueueTimeoutMilliseconds` | `500` | $> 0$ | Таймаут ожидания свободного слота при `FullPolicy="Wait"` (мс) |
+| `Server:RateLimit:RefillPerSecond` | `2.0` | $> 0$, конечное | Скорость пополнения токенов на игрока (токенов/сек) |
+| `Server:RateLimit:BurstCapacity` | `5.0` | $\ge 1.0$, конечное | Максимальный burst-запас токенов на игрока |
+| `Server:RateLimit:MaxEntries` | `10000` | $> 0$ | Максимум записей игроков в rate limiter (LRU-вытеснение) |
+| `Server:RateLimit:EntryTtlSeconds` | `3600` | $> 0$ | Время жизни неактивной записи в rate limiter (сек) |
+| `Server:Routing:Algorithm` | `"Hash"` | `"Hash"` | Алгоритм распределения игр по партициям |
+| `Server:StatusStore:MaxEntries` | `10000` | $> 0$ | Максимум записей в хранилище статусов команд (FIFO-вытеснение) |
+| `Server:Simulation:TickIntervalMilliseconds` | `120` | $> 0$ | Интервал автоматического тика `GameTickService` (мс) |
+| `Server:Simulation:ArenaHalfWidth` | `> 0` | $> 0$ | Половина ширины игровой арены по оси X |
+| `Server:Simulation:ArenaHalfHeight` | `> 0` | $> 0$ | Половина высоты игровой арены по оси Y |
+| `Server:Simulation:*` (боевые параметры) | валидные $> 0$ | $> 0$ | Начальное HP корабля, перезарядка `FireCooldownTicks`, скорость, урон и TTL снарядов |
+| `Server:Simulation:ShipCollisionDamage` | `10` | $\ge 0$ | Урон каждому кораблю при столкновении корабль-корабль (0 = без урона; переопределяется в файле правил) |
+
+---
+
+## 6. Спецификация HTTP API
+
+По умолчанию при старте в `InMemoryGameRegistry` зарегистрирован матч **`match-42`** с участниками **`player1`** и **`player2`** (`AutoTick = false`, чтобы интеграционные тесты оставались детерминированными).
+
+### `POST /command` — отправка игровой команды
+
+Тело должно строго соответствовать схеме JSON: корневой объект обязан содержать ровно поля `username`, `game_id` и `command` (`type` + `args`). Лишние и дублирующиеся ключи запрещены. Возвращает `202 Accepted` с заголовком `Location: /commands/{command_id}`.
+
+#### Поддерживаемые игровые команды (`command.type`, регистронезависимо)
+
+| Тип | Допустимые поля `args` | Доменное действие (`SpaceBattle.Lib` / `GameSession`) |
+| :--- | :--- | :--- |
+| `Start` | `{}` или `{"velocity":[dx,dy]}` или `{"dx":int,"dy":int}` | Активирует корабль (`IsActive = true`), опционально задаёт `Velocity` (`Vector`) |
+| `Move` | `{}` или `{"velocity":[dx,dy]}` или `{"dx":int,"dy":int}` | Записывает намерение движения (скорость + активация); позиция меняется на следующем тике внутри физики арены |
+| `Thrust` | `{"velocity":[dx,dy]}` или `{"dx":int,"dy":int}` | Задаёт намерение движения (`Velocity`) и активирует корабль для одновременного перемещения на следующем тике |
+| `Rotate` | `{}` или `{"delta":int}` или `{"numerator":int,"denominator":int>0}` | Записывает намерение поворота (накапливается до тика); угол меняется на следующем тике |
+| `Fire` | `{}` или `{"direction":[dx,dy]}` | Записывает намерение выстрела; снаряд создаётся на следующем тике с учётом перезарядки `FireCooldownTicks` |
+
+Любая команда дополнительно принимает необязательное поле `"ship_id"` — адресует конкретный
+корабль флота игрока (без него команда идёт основному кораблю, чей `ship_id == username`).
+Движение/поворот/выстрел применяются **только на тике** (`StepTick`): границы арены, коллизии
+корабль-корабль и снаряд-корабль проверяются внутри тика. При остановленных тиках команды
+ждут в очереди игры как намерения (см. `ADR-09`).
+| `Stop` | `{}` | Деактивирует корабль (`IsActive = false`), сбрасывает `Velocity` и `AngleSpeed` |
+| `NoOp` | `{}` | Выполняет `NullCommand` |
+
+### `GET /commands/{commandId}` — статус и результат команды
+
+Возвращает `200 OK` с записью состояния (`queued` -> `running` -> `succeeded` | `failed` | `cancelled`) и снимком корабля `ShipStateSnapshot`, либо `404 Not Found`.
+
+### Endpoints управления ареной и симуляцией
+
+| Метод и путь | Назначение |
+| :--- | :--- |
+| `GET /games` | Список всех зарегистрированных матчей и их текущих снимков |
+| `GET /games/{gameId}` | Lock-free снимок арены (`GameStateSnapshot`): все корабли (позиция, скорость, угол, HP, очки), снаряды, события тика, номер тика, статус матча и победитель |
+| `POST /games` | Создание нового матча (`game_id`, `participants`, `auto_tick`, `arena_spawn`, `fleet`/`fleet_size`, `rules`) |
+| `GET /admin/state` | Состояние воркеров для админ-панели: очереди, загруженность, статистика обработки и игры по партициям |
+
+#### Файл правил (`rules`) и флотилия
+
+`rules` — текст загруженного `.txt` файла (JSON; пример — `docs/rules/example-rules.txt`):
+
+```json
+{
+  "tick":       { "interval_ms": 120 },
+  "arena":      { "half_width": 22, "half_height": 14 },
+  "ship":       { "initial_hp": 100, "fire_cooldown_ticks": 3 },
+  "projectile": { "speed": 3, "damage": 20, "ttl_ticks": 20 },
+  "fuel":       { "enabled": true, "initial": 30, "burn_per_move": 2 },
+  "ship_collision_damage": 10,
+  "objects": { "player1": { "initial_hp": 120 }, "player2-2": { "fuel": 40 } }
+}
+```
+
+Все секции необязательны (недостающее берётся из `Server:Simulation`); неизвестные свойства
+и значения вне диапазона → `400 Bad Request`. `objects` переопределяет правила **по каждому
+объекту** (ключ — `ship_id`). При включённом топливе движение на тике выполняется как
+`MacroCommand([MoveCommand, сжигание топлива])`, пустой бак останавливает корабль
+(событие `out_of_fuel`).
+
+Флотилия: `fleet` (`{"player1": 2, "player2": 3}`) или `fleet_size` (всем участникам,
+1..8). `ship_id` кораблей: `player1` (основной), `player1-2`, `player1-3`, ... Победа
+считается по участникам (игрок в матче, пока жив хотя бы один его корабль).
+| `POST /games/{gameId}/reset` | Сброс позиций/HP кораблей на противоположные стороны арены, очистка снарядов и настройка `auto_tick` |
+| `POST /games/{gameId}/simulation/start` | Включение автоматических тиков (`AutoTick = true`) через системную команду в партиции матча |
+| `POST /games/{gameId}/simulation/stop` | Остановка автоматических тиков (`AutoTick = false`) |
+| `POST /games/{gameId}/tick` | Постановка одного ручного системного тика (`Tick`) в очередь матча |
+
+### `GET /health` и `GET /ready`
+
+* **`GET /health`** — liveness-проба процесса (`200 OK`: `{"status":"ok"}`).
+* **`GET /ready`** — readiness-проба компонентов (`200 OK`, если worker-ы активны и очередь открыта; иначе `503 Service Unavailable`).
+
+### Сводка кодов ответов и формат ошибок
+
+Все ошибки возвращаются в едином JSON-формате `{"error": "<сообщение>"}`:
+
+| HTTP-код | Заголовки | Причина |
+| :--- | :--- | :--- |
+| `200 OK` | — | Успешный ответ `/commands/{id}`, `/games*`, `/health`, `/ready` |
+| `202 Accepted` | `Location` | Команда (или системная операция арены) принята и поставлена в очередь |
+| `400 Bad Request` | — | Невалидный JSON, пустое тело, лишние/дублирующиеся поля, неверные параметры |
+| `403 Forbidden` | — | Пользователь `username` не является участником `game_id` |
+| `404 Not Found` | — | Игра `game_id`, команда `commandId` или HTTP-маршрут не найдены |
+| `405 Method Not Allowed` | `Allow: POST` | Вызов `/command` методом, отличным от `POST` |
+| `408 Request Timeout` | — | Превышен `ReadTimeoutMilliseconds` при чтении тела запроса |
+| `413 Payload Too Large` | — | Превышен `MaxBodyBytes` (по `Content-Length` или при потоковом чтении) |
+| `429 Too Many Requests` | `Retry-After` | Превышен per-player Token Bucket |
+| `500 Internal Server Error` | — | Непредвиденная ошибка сервера (без утечки внутренних деталей и stack trace) |
+| `503 Service Unavailable` | `Retry-After: 1` (и `Connection: close` при переполнении парсинга) | Исчерпан `MaxConcurrentParsing`, заполнена очередь, сервер останавливается или не готов (`/ready`) |
+
+---
+
+## 7. Синхронизированный игровой цикл, очередь и отказоустойчивость
+
+### Intent Buffering + Tick Loop (параллельные ИИ без гонок)
+1. Несколько ИИ-ботов отправляют `POST /command` (`Thrust`, `Rotate`, `Fire`) по HTTP **абсолютно параллельно**. Kestrel принимает запросы одновременно, `TokenBucketRateLimiter` проверяет каждого игрока независимо, а `HashRoutingTable` направляет команды одного `game_id` в одну партицию `PartitionedCommandQueue`.
+2. `GameTickService` (`BackgroundService` на `PeriodicTimer`) каждые `Simulation:TickIntervalMilliseconds` ставит системную команду `Tick` в ту же партицию для каждого матча с `AutoTick = true`.
+3. `CommandWorkerService` (один consumer на партицию, `SingleReader = true`) атомарно выполняет шаг симуляции в `GameSession`:
+   * применяет намерения (спавн снарядов, повороты), двигает активные корабли и снаряды через `SpaceBattle.Lib.MoveCommand` (с топливом — как `MacroCommand` с сожжением топлива);
+   * проверяет столкновения корабль-корабль (`CollisionMath.CollideCircleCircle`): разделение, упругий отскок и настраиваемый урон (`ShipCollisionDamage`, событие `collision`);
+   * проверяет попадания через `SpaceBattle.Lib.CollisionMath.CollideCircleCircle`;
+   * снимает HP, начисляет очки, фиксирует события (`fire`, `hit`, `destroyed`, `victory`) и определяет победителя;
+   * публикует новый неизменяемый `GameStateSnapshot` в `volatile`-поле для lock-free чтения из `GET /games/{gameId}`.
+
+### Backpressure, ошибки, отмена и Graceful Shutdown
+* **Переполнение очереди:** `Reject` (сразу `503` + `Retry-After: 1`) или `Wait` (ожидание до `EnqueueTimeoutMilliseconds` или `RequestAborted`, затем `503`). Команды никогда не теряются молча.
+* **Изоляция ошибок:** исключения в обработчике одной команды фиксируются в `ICommandStatusWriter` как `failed` с безопасным сообщением и структурированным логом; worker продолжает работу.
+* **Отмена HTTP-запроса:** до записи в канал — обработка прерывается и команда не попадает в очередь; после записи — команда доводится worker-ом до конца независимо от HTTP-соединения.
+* **Graceful Shutdown (`CommandWorkerService.StopAsync`):** `/ready` переводится в `503`, запись в каналы закрывается (`Complete()`), worker-ы дорабатывают буфер в пределах `ShutdownDrainTimeoutMilliseconds`, а оставшиеся команды извлекаются и помечаются как `cancelled`.
+* **Ограничение памяти:** все in-memory структуры ограничены (`WorkerCount × CapacityPerWorker`, `RateLimit:MaxEntries`, `StatusStore:MaxEntries`).
+
+---
+
+## 8. 2D-визуализация и запуск дуэли двух ИИ
+
+### Встроенная 2D-арена (`http://localhost:5080/`)
+После запуска сервера откройте `http://localhost:5080/` в браузере. Панель отображает:
+* статус `/health` и `/ready`, число worker-ов и пинг;
+* 2D-арену на `<canvas>` (60 FPS с плавной интерполяцией между серверными тиками), корабли `player1` и `player2`, шлейфы, полоски HP, летящие торпеды и ударные волны взрывов;
+* кнопку **«⚔️ Запустить дуэль 2 ИИ»** — запускает двух независимых параллельных async-ботов (`Alpha` и `Omega`), которые обмениваются `Thrust`, `Rotate` и `Fire`;
+* кнопку **«⚡ Параллельный залп»** — отправляет одновременные `Thrust` и `Fire` от обоих игроков в одном такте;
+* карточку **«Создание игры с файлом правил (txt → JSON)»** — выбор `.txt` файла правил
+  (клиентская валидация JSON, шаблон кнопкой), участники, размер флота и автотики;
+  созданная игра сразу выбирается активной (арена и селектор корабля переключаются на неё);
+* селектор **«Корабль (ship_id)»** для ручного управления конкретным кораблём флота;
+* отображение топлива (HUD и мини-полоски над кораблями), события `collision` /
+  `out_of_fuel` / `cooldown` в журнале и взрывы столкновений на арене.
+
+### Админ-панель (`http://localhost:5080/admin.html`)
+
+Отображает данные `GET /admin/state` (автообновление 1 с): для каждого воркера — глубина
+очереди и заполненность, поступило/обработано/отклонено/ошибок, загруженность
+(busy time / uptime) и время последней команды; для каждой игры — партиция (воркер),
+статус, тик, auto-tick, топливо, участники и число кораблей. Кнопка **«Открыть бой»**
+ведёт на `index.html?game=<id>` — арену конкретной игры (текущее состояние боя).
+* кнопки проверки защит сервера (`429 Rate Limit`, `400`, `403`, `404`, `405`) и JSON-инспектор.
+
+### Внешний Python-клиент параллельных ИИ (`scripts/ai_battle_demo.py`)
+Для демонстрации подключения двух внешних процессов к серверу оставьте открытой 2D-арену на `http://localhost:5080/` и выполните в отдельном терминале:
+
+```bash
+python scripts/ai_battle_demo.py
+```
+
+Скрипт запускает два параллельных потока (`ThreadPoolExecutor`), каждый из которых читает `GET /games/match-42`, вычисляет манёвр/упреждение и отправляет `POST /command`.
+
+---
+
+## 9. Сборка, запуск и тестирование
+
+Требуется установленный **.NET 10 SDK**.
+
+```bash
+# Сборка всего решения
+dotnet build Project.sln
+
+# Запуск всех 180 модульных и интеграционных тестов
+dotnet test Project.sln
+
+# Запуск сервера (порт по умолчанию 5080)
+dotnet run --project SpaceBattle.Server
+
+# Переопределение параметров через CLI или переменные окружения
+dotnet run --project SpaceBattle.Server -- --Server:Http:Port=5090 --Server:Workers:WorkerCount=4
+Server__Http__Port=5090 Server__Queue__FullPolicy=Wait dotnet run --project SpaceBattle.Server
+```
+
+### Покрытие тестами (`SpaceBattle.Tests`)
+
+| Тестовый файл | Проверяемые сценарии |
+| :--- | :--- |
+| `ServerIntegrationTests.cs` | `/health`, `/ready`, монотонные `ack` и `Location`, валидация JSON/игры/участника (`400`/`403`/`404`), `405`, `404`, лимит тела (`413`), таймаут чтения (`408`), per-player rate limit (`429`), лимит параллельного разбора (`503` + `Connection: close`), изоляция `500` |
+| `ServerConfigurationTests.cs` | Применение пользовательских настроек ко всем компонентам (`KestrelServerOptionsSetup`, `MaxBodyBytes`, `WorkerCount`, `Queue`, `Simulation`), отказ запуска сервера на невалидных граничных значениях |
+| `ServerCommandProcessingTests.cs` | Сквозное исполнение `Start`/`Move`/`Rotate`/`Stop` через `SpaceBattle.Lib`, строгий FIFO без перекрытий, выживаемость worker-а после ошибок, регистрация кастомного `IGameCommandHandler` (OCP), защита от дублей |
+| `ServerQueueAndShutdownTests.cs` | Переполнение очереди при `Reject` и `Wait`, отмена HTTP до и после постановки в очередь, graceful drain при остановке и маркировка `cancelled` при истечении таймаута |
+| `ServerArenaAndAiBattleTests.cs` | Параллельные команды `Thrust` и `Fire` от двух игроков + `Tick`, движение снарядов, попадание через `CollisionMath` и победа, авто-тики `GameTickService`, `POST /games` и `GET /games/{gameId}` |
+| `TokenBucketRateLimiterTests.cs` | Burst-лимит, пополнение токенов, независимость игроков, вытеснение по TTL |
+
+---
+
+## 10. Ограничения реализации и ADR
+
+Сервер **не является production-ready** и предназначен для работы в рамках одного процесса:
+* Реестр игр, очередь команд, хранилище статусов и rate limiter работают **in-memory** — данные теряются при перезапуске и не синхронизируются между несколькими экземплярами сервиса.
+* Аутентификация ограничена проверкой `username` по списку участников игры (без JWT/подписей и настройки HTTPS/TLS).
+* Изменение параметров конфигурации требует перезапуска сервера.
+
+Архитектурные решения подробно зафиксированы в `docs/adr/`:
+* `ADR-01-kestrel-http-boundary.md` — выбор Kestrel и HTTP-граница;
+* `ADR-02-validation-chain.md` — порядок middleware и ранняя фильтрация;
+* `ADR-03-token-bucket-parameters.md` — per-player token bucket с TTL и LRU;
+* `ADR-04-configuration-and-startup-validation.md` — Options pattern и валидация при старте;
+* `ADR-05-partitioned-bounded-queue-and-workers.md` — партиционированные ограниченные каналы и worker-ы;
+* `ADR-06-command-status-contract-and-shutdown.md` — контракт `202 Accepted`, статусы команд и graceful shutdown;
+* `ADR-07-solid-architecture-and-extensibility.md` — строгое соблюдение SOLID и ролевые интерфейсы;
+* `ADR-08-realtime-tick-loop-and-parallel-ai.md` — синхронизированный игровой цикл (Tick Loop), боевая симуляция и параллельные ИИ.
