@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SpaceBattle.Server.Routing;
 
 namespace SpaceBattle.Server.Contracts;
 
@@ -14,7 +15,10 @@ public sealed record AdminPartitionState(
     [property: JsonPropertyName("failed_total")] long FailedTotal,
     [property: JsonPropertyName("busy_ms")] long BusyMilliseconds,
     [property: JsonPropertyName("utilization")] double Utilization,
-    [property: JsonPropertyName("last_processed_at")] DateTimeOffset? LastProcessedAt);
+    [property: JsonPropertyName("last_processed_at")] DateTimeOffset? LastProcessedAt)
+{
+    [property: JsonPropertyName("peak_queue_depth")] public long PeakQueueDepth { get; init; }
+}
 
 /// <summary>One game as seen from the admin panel: which worker partition owns it and its live state.</summary>
 public sealed record AdminGameInPartitionState(
@@ -25,7 +29,11 @@ public sealed record AdminGameInPartitionState(
     [property: JsonPropertyName("auto_tick")] bool AutoTick,
     [property: JsonPropertyName("fuel_enabled")] bool FuelEnabled,
     [property: JsonPropertyName("participants")] IReadOnlyList<string> Participants,
-    [property: JsonPropertyName("ship_count")] int ShipCount);
+    [property: JsonPropertyName("ship_count")] int ShipCount)
+{
+    [property: JsonPropertyName("migration_state")] public string MigrationState { get; init; } = "active";
+    [property: JsonPropertyName("migration_target_partition")] public int? MigrationTargetPartition { get; init; }
+}
 
 /// <summary>Full admin-panel state: workers, their queues and load, and every game with its partition.</summary>
 public sealed record AdminStateResponse(
@@ -36,4 +44,7 @@ public sealed record AdminStateResponse(
     [property: JsonPropertyName("workers_running")] bool WorkersRunning,
     [property: JsonPropertyName("uptime_ms")] double? UptimeMilliseconds,
     [property: JsonPropertyName("partitions")] IReadOnlyList<AdminPartitionState> Partitions,
-    [property: JsonPropertyName("games")] IReadOnlyList<AdminGameInPartitionState> Games);
+    [property: JsonPropertyName("games")] IReadOnlyList<AdminGameInPartitionState> Games)
+{
+    [property: JsonPropertyName("migrations")] public IReadOnlyList<GameMigrationRecord> Migrations { get; init; } = [];
+}

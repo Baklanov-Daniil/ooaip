@@ -31,15 +31,18 @@ builder.Services.AddSingleton<ServerReadinessState>();
 builder.Services.AddSingleton<IReadinessReader>(sp => sp.GetRequiredService<ServerReadinessState>());
 builder.Services.AddSingleton<IReadinessReporter>(sp => sp.GetRequiredService<ServerReadinessState>());
 
+// Keys and routing: every game/user gets a 64-bit FNV-1a key once, at registration; the
+// routing table (game key -> worker partition) is the single source of truth for placement.
+builder.Services.AddSingleton<IRoutingTable, HashRoutingTable>();
 builder.Services.AddSingleton<InMemoryGameRegistry>();
 builder.Services.AddSingleton<IGameRegistry>(sp => sp.GetRequiredService<InMemoryGameRegistry>());
 builder.Services.AddSingleton<IGameAccessValidator>(sp => sp.GetRequiredService<InMemoryGameRegistry>());
 builder.Services.AddSingleton<IGameSessionReader>(sp => sp.GetRequiredService<InMemoryGameRegistry>());
 builder.Services.AddSingleton<IGameStateReader>(sp => sp.GetRequiredService<InMemoryGameRegistry>());
 builder.Services.AddSingleton<IAutoTickGameProvider>(sp => sp.GetRequiredService<InMemoryGameRegistry>());
+builder.Services.AddSingleton<IGameMigrationJournal, InMemoryGameMigrationJournal>();
 
 builder.Services.AddSingleton<ISequenceGenerator, MonotonicSequenceGenerator>();
-builder.Services.AddSingleton<IRoutingTable, HashRoutingTable>();
 builder.Services.AddSingleton<IRateLimiter, TokenBucketRateLimiter>();
 
 builder.Services.AddSingleton<PartitionedCommandQueue>();
@@ -69,6 +72,7 @@ builder.Services.AddSingleton<IGameCommandHandler, NoOpCommandHandler>();
 builder.Services.AddSingleton<ISystemCommandHandler, TickSystemCommandHandler>();
 builder.Services.AddSingleton<ISystemCommandHandler, ResetArenaSystemCommandHandler>();
 builder.Services.AddSingleton<ISystemCommandHandler, SetAutoTickSystemCommandHandler>();
+builder.Services.AddSingleton<ISystemCommandHandler, MigrateGameSystemCommandHandler>();
 builder.Services.AddSingleton<ISystemCommandDispatcher, SystemCommandDispatcher>();
 
 builder.Services.AddSingleton<ICommandProcessor, GameCommandProcessor>();
@@ -141,6 +145,13 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
     if (participants.Length == 0)
         return Results.Json(new ErrorResponse("At least one valid participant is required"), statusCode: StatusCodes.Status400BadRequest);
 
+    // Key-shaped names are reserved: a request would otherwise be unable to tell the game's
+    // name from its key, and two games could share one key.
+    if (EntityKey.IsKeyText(gameId) || participants.Any(EntityKey.IsKeyText))
+        return Results.Json(
+            new ErrorResponse("Game id and participant names must not look like keys ('g.<16 hex>' or 'u.<16 hex>')"),
+            statusCode: StatusCodes.Status400BadRequest);
+
     // Optional rules: the uploaded .txt file content (JSON) parsed into per-object rules.
     SpaceBattle.Server.Configuration.GameRules? rules = null;
     if (!string.IsNullOrWhiteSpace(request.Rules))
@@ -171,10 +182,19 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
         }
     }
 
-    if (!registry.TryRegisterGame(gameId, participants, request.AutoTick, request.ArenaSpawn, rules, request.Fleet, request.FleetSize))
-        return Results.Json(new ErrorResponse($"Game '{gameId}' already exists"), statusCode: StatusCodes.Status409Conflict);
+    GameStateSnapshot? snapshot = null;
+    try
+    {
+        if (!registry.TryRegisterGame(gameId, participants, request.AutoTick, request.ArenaSpawn, rules, request.Fleet, request.FleetSize))
+            return Results.Json(new ErrorResponse($"Game '{gameId}' already exists"), statusCode: StatusCodes.Status409Conflict);
+    }
+    catch (ArgumentException ex)
+    {
+        // Invalid rules against this fleet (e.g. a spawn point outside the arena).
+        return Results.Json(new ErrorResponse(ex.Message), statusCode: StatusCodes.Status400BadRequest);
+    }
 
-    registry.TryGetSnapshot(gameId, out var snapshot);
+    registry.TryGetSnapshot(gameId, out snapshot);
     return Results.Created($"/games/{gameId}", snapshot);
 });
 
@@ -184,6 +204,7 @@ app.MapGet("/admin/state", (
     IGameStateReader stateReader,
     IGameSessionReader sessionReader,
     IRoutingTable routingTable,
+    IGameMigrationJournal migrationJournal,
     IReadinessReader readiness,
     TimeProvider timeProvider) =>
 {
@@ -206,7 +227,10 @@ app.MapGet("/admin/state", (
             w?.FailedTotal ?? 0,
             w?.BusyMilliseconds ?? 0,
             w?.Utilization ?? 0,
-            w?.LastProcessedAt);
+            w?.LastProcessedAt)
+        {
+            PeakQueueDepth = q.PeakDepth
+        };
     }).ToArray();
 
     var games = stateReader.GetGameIds()
@@ -222,7 +246,11 @@ app.MapGet("/admin/state", (
                 snapshot?.AutoTick ?? false,
                 snapshot?.FuelEnabled ?? false,
                 session?.Participants.ToArray() ?? [],
-                snapshot?.Ships.Count ?? 0);
+                snapshot?.Ships.Count ?? 0)
+            {
+                MigrationState = session?.IsMigrating == true ? "migrating" : "active",
+                MigrationTargetPartition = session?.IsMigrating == true ? session.MigrationTarget?.ToPartition : null
+            };
         })
         .ToArray();
 
@@ -234,7 +262,59 @@ app.MapGet("/admin/state", (
         workerDiagnostics.WorkersRunning,
         workerDiagnostics.StartedAt is { } started ? (now - started).TotalMilliseconds : null,
         partitions,
-        games));
+        games)
+    {
+        Migrations = migrationJournal.GetRecent()
+    });
+});
+
+// Resharding: moves a game to another worker. The game is frozen, a migration barrier is
+// queued behind everything already queued for it, and the barrier re-points the routing row.
+app.MapPost("/admin/games/{gameId}/migrate", async (
+    string gameId,
+    MigrateGameRequest request,
+    HttpContext http,
+    IGameAccessValidator access,
+    IRoutingTable routingTable,
+    ISystemCommandDispatcher dispatcher,
+    TimeProvider timeProvider,
+    CancellationToken ct) =>
+{
+    if (!access.TryResolveGame(gameId, out var session))
+        return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
+
+    if (request.Partition < 0 || request.Partition >= routingTable.PartitionCount)
+        return Results.Json(
+            new ErrorResponse($"Partition must be between 0 and {routingTable.PartitionCount - 1}"),
+            statusCode: StatusCodes.Status400BadRequest);
+
+    var from = routingTable.PartitionOf(session.GameKey);
+    if (request.Partition == from)
+        return Results.Ok(new { status = "unchanged", partition = from });
+
+    var now = timeProvider.GetUtcNow();
+    if (!session.TryBeginMigration(from, request.Partition, now))
+        return Results.Json(new ErrorResponse("Game is already being migrated"), statusCode: StatusCodes.Status409Conflict);
+
+    // The barrier goes to the game's current partition: it runs after every command queued before the freeze.
+    var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.MigrateGame, null, ct);
+    if (dispatched.Outcome != QueueEnqueueOutcome.Enqueued)
+    {
+        session.AbortMigration();
+        http.Response.Headers.RetryAfter = "1";
+        return Results.Json(new ErrorResponse("Game is migrating to another worker"), statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    return Results.Accepted(
+        $"/commands/{dispatched.CommandId}",
+        new
+        {
+            status = "migrating",
+            from_partition = from,
+            to_partition = request.Partition,
+            requested_at = now,
+            command_id = dispatched.CommandId
+        });
 });
 
 app.MapPost("/games/{gameId}/reset", async (
@@ -327,9 +407,12 @@ static IResult ToSystemCommandResult(SystemCommandDispatchResult dispatched)
                 statusUrl));
     }
 
-    var message = dispatched.Outcome == QueueEnqueueOutcome.ShuttingDown
-        ? "Server is shutting down"
-        : "Command queue is full";
+    var message = dispatched.Outcome switch
+    {
+        QueueEnqueueOutcome.ShuttingDown => "Server is shutting down",
+        QueueEnqueueOutcome.Blocked => "Game is migrating to another worker",
+        _ => "Command queue is full"
+    };
 
     return Results.Json(new ErrorResponse(message), statusCode: StatusCodes.Status503ServiceUnavailable);
 }

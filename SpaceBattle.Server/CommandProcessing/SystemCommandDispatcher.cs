@@ -1,15 +1,23 @@
 using System.Text.Json;
 using SpaceBattle.Server.Contracts;
+using SpaceBattle.Server.Games;
 using SpaceBattle.Server.Queues;
 using SpaceBattle.Server.Routing;
 
 namespace SpaceBattle.Server.CommandProcessing;
 
+/// <summary>
+/// Queues server-originated commands (ticks, arena control, migration barrier) into the
+/// partition the routing table assigns to the game. Acts as the admission gate for system
+/// commands: while a game is frozen for a migration nothing may be queued for it except its
+/// own barrier command, which belongs in the old partition behind everything already there.
+/// </summary>
 public sealed class SystemCommandDispatcher(
     ICommandEnqueuer enqueuer,
     ISequenceGenerator sequenceGenerator,
     IRoutingTable routingTable,
     ICommandStatusWriter statusWriter,
+    IGameAccessValidator games,
     TimeProvider timeProvider) : ISystemCommandDispatcher
 {
     private static readonly JsonElement EmptyArgs = CreateEmptyArgs();
@@ -23,6 +31,9 @@ public sealed class SystemCommandDispatcher(
     {
         if (!enqueuer.IsAccepting)
             return new SystemCommandDispatchResult(QueueEnqueueOutcome.ShuttingDown, null, null, null);
+
+        if (commandType != SystemCommandTypes.MigrateGame && games.IsMigrating(gameId))
+            return new SystemCommandDispatchResult(QueueEnqueueOutcome.Blocked, null, null, null);
 
         var commandId = $"sys-{Guid.NewGuid():N}";
         var sequence = sequenceGenerator.Next();

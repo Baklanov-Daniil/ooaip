@@ -62,6 +62,8 @@ public static class GameRulesAdapter
         var shipRules = rules.Ship;
         var fuelRules = rules.Fuel;
         var fuelEnabled = fuelRules?.Enabled == true;
+        var halfWidth = rules.Arena?.HalfWidth ?? defaults.ArenaHalfWidth;
+        var halfHeight = rules.Arena?.HalfHeight ?? defaults.ArenaHalfHeight;
 
         var perShip = new Dictionary<string, EffectiveShipRules>(StringComparer.Ordinal);
         foreach (var (participant, shipIds) in fleetShips)
@@ -83,18 +85,29 @@ public static class GameRulesAdapter
                     initialFuel = overrides?.Fuel ?? fuelFromSection ?? 0;
                 }
 
+                // An explicit spawn point must be strictly inside the arena that this game will use.
+                if (overrides is { SpawnX: int spawnX, SpawnY: int spawnY } &&
+                    (Math.Abs((long)spawnX) >= halfWidth || Math.Abs((long)spawnY) >= halfHeight))
+                {
+                    throw new ArgumentException(
+                        $"Ship '{shipId}' spawn point ({spawnX}, {spawnY}) is outside the arena: |x| must be less than {halfWidth} and |y| less than {halfHeight}.");
+                }
+
                 perShip[shipId] = new EffectiveShipRules(
                     initialHp,
                     cooldown,
                     initialFuel,
-                    fuelRules?.BurnPerMove ?? 1);
+                    fuelRules?.BurnPerMove ?? 1,
+                    overrides?.SpawnX,
+                    overrides?.SpawnY,
+                    overrides?.SpawnAngleSteps);
             }
         }
 
         return new EffectiveGameRules(
             rules.Tick?.IntervalMilliseconds ?? defaults.TickIntervalMilliseconds,
-            rules.Arena?.HalfWidth ?? defaults.ArenaHalfWidth,
-            rules.Arena?.HalfHeight ?? defaults.ArenaHalfHeight,
+            halfWidth,
+            halfHeight,
             rules.ShipCollisionDamage ?? defaults.ShipCollisionDamage,
             rules.Projectile is { } p
                 ? new ProjectileRules(p.Speed, p.Damage, p.TtlTicks)

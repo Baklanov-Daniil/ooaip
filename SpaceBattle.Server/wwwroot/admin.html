@@ -245,7 +245,7 @@
     <section class="card">
       <div class="card-header">
         <span class="card-title">Воркеры и очереди команд</span>
-        <span class="muted" style="font-size:11px;">глубина очереди, загруженность и статистика обработки на каждую партицию</span>
+        <span class="muted" style="font-size:11px;">глубина очереди, её пик с момента старта, загруженность и статистика обработки на каждую партицию</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -253,6 +253,7 @@
             <tr>
               <th>Воркер</th>
               <th>Очередь</th>
+              <th>Пик очереди</th>
               <th>Заполненность</th>
               <th>Поступило</th>
               <th>Обработано</th>
@@ -263,7 +264,7 @@
             </tr>
           </thead>
           <tbody id="workersBody">
-            <tr><td colspan="9" class="muted">Загрузка…</td></tr>
+            <tr><td colspan="10" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -272,7 +273,7 @@
     <section class="card">
       <div class="card-header">
         <span class="card-title">Игры по воркерам</span>
-        <span class="muted" style="font-size:11px;">каждая игра закреплена за одной партицией (FNV-1a hash) — нажмите «Открыть бой», чтобы посмотреть текущее состояние</span>
+        <span class="muted" style="font-size:11px;">ключ игры (FNV-1a) → воркер; «Перенести» меняет воркер на лету — игра замораживается, перенаправляется и продолжает работу</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -287,11 +288,36 @@
               <th>Участники</th>
               <th>Кораблей</th>
               <th>Очередь воркера</th>
+              <th>Миграция</th>
               <th></th>
             </tr>
           </thead>
           <tbody id="gamesBody">
-            <tr><td colspan="10" class="muted">Загрузка…</td></tr>
+            <tr><td colspan="11" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Журнал миграций</span>
+        <span class="muted" style="font-size:11px;">последние переносы игр между воркерами (в памяти сервера, до 100 записей)</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Игра</th>
+              <th>Откуда</th>
+              <th>Куда</th>
+              <th>Запрошено</th>
+              <th>Завершено</th>
+              <th>Длительность</th>
+            </tr>
+          </thead>
+          <tbody id="migrationsBody">
+            <tr><td colspan="6" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -300,7 +326,8 @@
     <div class="hint">
       Страница автоматически опрашивает <code>GET /admin/state</code> раз в секунду.
       «Загруженность» — доля времени воркера в активной обработке команд;
-      «Заполненность» — текущая глубина очереди от её ёмкости.
+      «Заполненность» — текущая глубина очереди от её ёмкости; «Пик очереди» — максимальная глубина с момента старта
+      (воркер успевает разгрести очередь между опросами, поэтому текущая глубина почти всегда 0).
     </div>
   </main>
 
@@ -344,13 +371,14 @@
     function renderWorkers(admin) {
       const body = document.getElementById('workersBody');
       if (!admin.partitions || admin.partitions.length === 0) {
-        body.innerHTML = '<tr><td colspan="9" class="muted">Нет данных</td></tr>';
+        body.innerHTML = '<tr><td colspan="10" class="muted">Нет данных</td></tr>';
         return;
       }
       body.innerHTML = admin.partitions.map(p => `
         <tr>
           <td><span class="badge b-part">W#${p.index}</span></td>
           <td>${p.queue_depth}</td>
+          <td>${p.peak_queue_depth ?? '—'}</td>
           <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
           <td>${p.enqueued_total}</td>
           <td class="ok">${p.processed_total}</td>
@@ -365,13 +393,14 @@
     function renderGames(admin) {
       const body = document.getElementById('gamesBody');
       if (!admin.games || admin.games.length === 0) {
-        body.innerHTML = '<tr><td colspan="10" class="muted">Игр нет — создайте игру на арене</td></tr>';
+        body.innerHTML = '<tr><td colspan="11" class="muted">Игр нет — создайте игру на арене</td></tr>';
         return;
       }
       const partitionByIdx = new Map((admin.partitions || []).map(p => [p.index, p]));
       body.innerHTML = admin.games.map(g => {
         const part = partitionByIdx.get(g.partition);
         const depth = part ? `${part.queue_depth}/${part.queue_capacity}` : '—';
+        const migrating = g.migration_state === 'migrating';
         const statusBadge = g.status === 'in_progress'
           ? '<span class="badge b-ok">идёт</span>'
           : '<span class="badge b-done">завершена</span>';
@@ -386,13 +415,56 @@
           <td>${(g.participants || []).map(escapeHtml).join(', ')}</td>
           <td>${g.ship_count}</td>
           <td>${depth}</td>
-          <td><button class="small primary" onclick="openBattle('${escapeHtml(g.game_id)}')">Открыть бой</button></td>
+          <td>${g.migration_state === 'migrating' ? `<span class="badge b-done">→ W#${g.migration_target_partition}</span>` : '<span class="muted">нет</span>'}</td>
+          <td>
+            <button class="small primary" onclick="openBattle('${escapeHtml(g.game_id)}')">Открыть бой</button>
+            <button class="small" ${migrating ? 'disabled' : ''} onclick="migrateGame('${escapeHtml(g.game_id)}', ${(g.partition + 1) % Math.max(1, admin.worker_count)})">Перенести → W#${(g.partition + 1) % Math.max(1, admin.worker_count)}</button>
+          </td>
         </tr>`;
       }).join('');
     }
 
     function openBattle(gameId) {
       location.href = `/index.html?game=${encodeURIComponent(gameId)}`;
+    }
+
+    // Перенос игры на другой воркер: POST /admin/games/{id}/migrate. Игра замораживается,
+    // барьер миграции перенаправляет строку таблицы маршрутизации, затем игра снова принимает команды.
+    async function migrateGame(gameId, partition) {
+      const url = `${apiBase()}/admin/games/${encodeURIComponent(gameId)}/migrate`;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ partition })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${res.status} ${data.error || ''}`);
+        await refresh();
+      } catch (err) {
+        alert('Не удалось перенести ' + gameId + ': ' + err);
+      }
+    }
+
+    function renderMigrations(admin) {
+      const body = document.getElementById('migrationsBody');
+      const rows = admin.migrations || [];
+      if (rows.length === 0) {
+        body.innerHTML = '<tr><td colspan="6" class="muted">Миграций ещё не было</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map(m => {
+        const ms = new Date(m.completed_at) - new Date(m.requested_at);
+        return `
+        <tr>
+          <td><strong>${escapeHtml(m.game_id)}</strong></td>
+          <td><span class="badge b-part">W#${m.from_partition}</span></td>
+          <td><span class="badge b-part">W#${m.to_partition}</span></td>
+          <td>${fmtTime(m.requested_at)}</td>
+          <td>${fmtTime(m.completed_at)}</td>
+          <td>${Number.isFinite(ms) ? ms + ' мс' : '—'}</td>
+        </tr>`;
+      }).join('');
     }
 
     let refreshing = false;
@@ -413,6 +485,7 @@
 
         renderWorkers(admin);
         renderGames(admin);
+        renderMigrations(admin);
       } catch (err) {
         dot.className = 'status-dot';
         document.getElementById('mReady').textContent = 'offline';

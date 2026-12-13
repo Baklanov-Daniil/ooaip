@@ -1,12 +1,17 @@
 namespace SpaceBattle.Server.Queues;
 
-/// <summary>Live snapshot of one partition's bounded command queue.</summary>
+/// <summary>
+/// Live snapshot of one partition's bounded command queue. PeakDepth is the largest depth seen
+/// since server start: a worker that keeps up empties the queue between two admin polls, so the
+/// current depth alone always shows an idle queue.
+/// </summary>
 public sealed record PartitionQueueStats(
     int Index,
     int Depth,
     int Capacity,
     long EnqueuedTotal,
-    long RejectedTotal);
+    long RejectedTotal,
+    long PeakDepth);
 
 /// <summary>
 /// Read-side diagnostics of the partitioned command queue for the admin panel

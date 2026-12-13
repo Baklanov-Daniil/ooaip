@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace SpaceBattle.Server.Configuration;
@@ -6,6 +7,7 @@ namespace SpaceBattle.Server.Configuration;
 /// Strict parser for the rules .txt file uploaded at game creation. The file content must be a
 /// JSON object; every section is optional but must be well-formed when present. Unknown
 /// properties are rejected so typos cannot silently disable a rule.
+/// Per-ship objects accept optional 'initial_hp', 'fuel', 'spawn' ([x, y]) and 'angle' ("n/8").
 /// </summary>
 public static class GameRulesParser
 {
@@ -139,16 +141,43 @@ public static class GameRulesParser
                 }
 
                 var obj = property.Value;
-                if (obj.ValueKind != JsonValueKind.Object ||
-                    !HasOnlyProperties(obj, out unknown, "initial_hp", "fuel") ||
-                    !TryGetOptionalPositiveInt(obj, "initial_hp", out var objHp) ||
-                    !TryGetOptionalPositiveInt(obj, "fuel", out var objFuel))
+                if (obj.ValueKind != JsonValueKind.Object)
                 {
                     error = $"objects.{property.Name} must be an object with optional positive 'initial_hp' and 'fuel'.";
                     return false;
                 }
 
-                parsedObjects[property.Name.Trim()] = new ShipObjectRules(objHp, objFuel);
+                if (!HasOnlyProperties(obj, out unknown, "initial_hp", "fuel", "spawn", "angle"))
+                {
+                    error = $"Unknown property '{unknown}' in objects.{property.Name}.";
+                    return false;
+                }
+
+                if (!TryGetOptionalPositiveInt(obj, "initial_hp", out var objHp) ||
+                    !TryGetOptionalPositiveInt(obj, "fuel", out var objFuel))
+                {
+                    error = $"objects.{property.Name} 'initial_hp' and 'fuel' must be positive 32-bit integers when present.";
+                    return false;
+                }
+
+                if (!TryGetOptionalSpawn(obj, out var spawn, out error))
+                {
+                    error = $"objects.{property.Name} {error}";
+                    return false;
+                }
+
+                if (!TryGetOptionalAngleSteps(obj, out var angleSteps, out error))
+                {
+                    error = $"objects.{property.Name} {error}";
+                    return false;
+                }
+
+                parsedObjects[property.Name.Trim()] = new ShipObjectRules(
+                    objHp,
+                    objFuel,
+                    spawn?.X,
+                    spawn?.Y,
+                    angleSteps);
             }
 
             objects = parsedObjects;
@@ -224,5 +253,53 @@ public static class GameRulesParser
 
         value = parsed;
         return true;
+    }
+
+    /// <summary>
+    /// Optional per-ship start position <c>spawn</c>: [x, y], two 32-bit integers of either sign.
+    /// Being inside the arena is checked later against the effective arena size.
+    /// </summary>
+    private static bool TryGetOptionalSpawn(JsonElement obj, out (int X, int Y)? spawn, out string? error)
+    {
+        spawn = null;
+        error = null;
+        if (!obj.TryGetProperty("spawn", out var property))
+            return true;
+
+        if (property.ValueKind != JsonValueKind.Array ||
+            property.GetArrayLength() != 2 ||
+            !TryGetInt32Value(property[0], out var x) ||
+            !TryGetInt32Value(property[1], out var y))
+        {
+            error = $"'spawn' must be an array of two 32-bit integers [x, y].";
+            return false;
+        }
+
+        spawn = (x, y);
+        return true;
+    }
+
+    /// <summary>
+    /// Optional start heading <c>angle</c>: "n/8", one of the eight compass directions
+    /// (0 = along +X, 2 = along +Y, 4 = along -X, 6 = along -Y).
+    /// </summary>
+    private static bool TryGetOptionalAngleSteps(JsonElement obj, out int? angleSteps, out string? error)
+    {
+        angleSteps = null;
+        error = null;
+        if (!obj.TryGetProperty("angle", out var property))
+            return true;
+
+        if (property.ValueKind == JsonValueKind.String &&
+            property.GetString()!.Trim().Split('/', StringSplitOptions.TrimEntries) is [var numeratorText, "8"] &&
+            int.TryParse(numeratorText, NumberStyles.None, CultureInfo.InvariantCulture, out var numerator) &&
+            numerator is >= 0 and <= 7)
+        {
+            angleSteps = numerator;
+            return true;
+        }
+
+        error = $"'angle' must be one of \"0/8\", \"1/8\", ..., \"7/8\".";
+        return false;
     }
 }

@@ -47,7 +47,14 @@ public sealed record GameStateSnapshot(
     [property: JsonPropertyName("arena")] ArenaBoundsSnapshot Arena,
     [property: JsonPropertyName("ships")] IReadOnlyList<ArenaShipSnapshot> Ships,
     [property: JsonPropertyName("projectiles")] IReadOnlyList<ProjectileSnapshot> Projectiles,
-    [property: JsonPropertyName("events")] IReadOnlyList<GameEventSnapshot> Events);
+    [property: JsonPropertyName("events")] IReadOnlyList<GameEventSnapshot> Events)
+{
+    /// <summary>Key of the game ("g.…"), assigned once at registration; may be sent instead of game_id.</summary>
+    [JsonPropertyName("game_key")] public string GameKey { get; init; } = "";
+
+    /// <summary>Canonical username → user key ("u.…"); a key may be sent instead of username.</summary>
+    [JsonPropertyName("user_keys")] public IReadOnlyDictionary<string, string>? UserKeys { get; init; }
+}
 
 public sealed record CreateGameRequest(
     [property: JsonPropertyName("game_id")] string? GameId,
@@ -60,3 +67,6 @@ public sealed record CreateGameRequest(
 
 public sealed record ResetArenaRequest(
     [property: JsonPropertyName("auto_tick")] bool AutoTick = true);
+
+public sealed record MigrateGameRequest(
+    [property: JsonPropertyName("partition")] int Partition);

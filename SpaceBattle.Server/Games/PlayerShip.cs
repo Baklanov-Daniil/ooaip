@@ -84,13 +84,17 @@ public sealed class PlayerShip : IMoving, IRotating
         HasPendingRotation = false;
     }
 
-    public void ResetForArena(Vector startPosition, Angle startAngle, EffectiveShipRules rules)
+    /// <summary>
+    /// Returns the ship to a spawn point at full HP/fuel. <paramref name="active"/> keeps the ship
+    /// inactive when a game is created without arena spawn (it starts moving only after a Start).
+    /// </summary>
+    public void ResetForArena(Vector startPosition, Angle startAngle, EffectiveShipRules rules, bool active = true)
     {
         Position = startPosition;
         Velocity = new Vector(0, 0);
         CurrentAngle = startAngle;
         AngleSpeed = new Angle(0, 8);
-        IsActive = true;
+        IsActive = active;
         LastFireTick = -1000;
         Score = 0;
         ApplyRules(rules);

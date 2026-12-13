@@ -1,6 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
 using SpaceBattle.Lib;
 using SpaceBattle.Server.Configuration;
 using SpaceBattle.Server.Contracts;
+using SpaceBattle.Server.Routing;
 
 namespace SpaceBattle.Server.Games;
 
@@ -28,13 +30,17 @@ public sealed class GameSession
     private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _fleetShips;
     private readonly List<string> _shipOrder;
     private readonly Dictionary<string, PlayerShip> _ships;
-    private readonly HashSet<string> _participants;
+    private readonly Dictionary<ulong, string> _participants;
+    private readonly Dictionary<string, string> _userKeys;
     private readonly List<Projectile> _projectiles = [];
     private readonly Queue<GameEventSnapshot> _events = new();
     private readonly EffectiveGameRules _rules;
     private int _autoTickEnabled;
     private int _projectileCounter;
     private volatile GameStateSnapshot _latestSnapshot;
+    private readonly object _migrationGate = new();
+    private int _migrationState;               // 0 = Active, 1 = Migrating
+    private volatile GameMigrationTarget? _migrationTarget;
 
     public GameSession(GameSessionSpec spec)
     {
@@ -45,10 +51,27 @@ public sealed class GameSession
         if (_participantOrder.Count == 0)
             throw new ArgumentException("Game must have at least one participant.", nameof(spec));
 
-        _participants = new HashSet<string>(_participantOrder, StringComparer.Ordinal);
+        // Participants are registered by key: hash → username. Each hash is computed once here
+        // and every later membership check is a lookup in this table by hash.
+        _participants = new Dictionary<ulong, string>(_participantOrder.Count);
+        _userKeys = new Dictionary<string, string>(_participantOrder.Count, StringComparer.Ordinal);
+        foreach (var participant in _participantOrder)
+        {
+            var key = EntityKey.ForUser(participant);
+            if (!_participants.TryAdd(key.Hash, participant))
+            {
+                throw new ArgumentException(
+                    $"Participants '{_participants[key.Hash]}' and '{participant}' collide on the same key hash.",
+                    nameof(spec));
+            }
+
+            _userKeys[participant] = key.Text;
+        }
+
         _rules = spec.EffectiveRules;
         _fleetShips = spec.FleetShips;
         GameId = spec.GameId;
+        GameKey = EntityKey.ForGame(spec.GameId);
 
         // Build ships: first ship of each participant keeps ShipId == username (default ship).
         _ships = new Dictionary<string, PlayerShip>(StringComparer.Ordinal);
@@ -69,15 +92,30 @@ public sealed class GameSession
 
         _autoTickEnabled = spec.AutoTickEnabled ? 1 : 0;
 
-        if (spec.ArenaSpawn)
+        if (spec.ArenaSpawn || HasCustomSpawn())
         {
-            ApplyArenaSpawn();
+            ApplyArenaSpawn(activate: spec.ArenaSpawn);
         }
 
         _latestSnapshot = BuildSnapshot();
     }
 
     public string GameId { get; }
+
+    /// <summary>Key assigned once at registration; identifies the game's row in the routing table.</summary>
+    public EntityKey GameKey { get; }
+
+    /// <summary>Canonical username → user key ("u.…") for every participant.</summary>
+    public IReadOnlyDictionary<string, string> UserKeys => _userKeys;
+
+    /// <summary>
+    /// Serializes command execution of this game. Normally only one worker owns a game, so the
+    /// gate is uncontended; during a migration it keeps a straggler (a command admitted just
+    /// before the freeze and enqueued after the migration barrier) from mutating the game
+    /// concurrently with its new worker.
+    /// </summary>
+    public object ExecutionGate { get; } = new();
+
     public IReadOnlyList<string> Participants => _participantOrder;
     public long Version { get; private set; }
     public long Tick { get; private set; }
@@ -90,7 +128,96 @@ public sealed class GameSession
 
     public GameStateSnapshot LatestSnapshot => _latestSnapshot;
 
-    public bool HasParticipant(string username) => _participants.Contains(username);
+    public bool HasParticipant(string usernameOrKey) => TryResolveParticipant(usernameOrKey, out _);
+
+    /// <summary>
+    /// Resolves a participant given by name or by user key ("u.…") to its canonical username.
+    /// A key is only ever matched by hash; a name is hashed once and verified against the row.
+    /// </summary>
+    public bool TryResolveParticipant(string usernameOrKey, [NotNullWhen(true)] out string username)
+    {
+        if (EntityKey.TryParse(usernameOrKey, out var key))
+        {
+            if (key.Kind == EntityKey.UserKind && _participants.TryGetValue(key.Hash, out var byKey))
+            {
+                username = byKey;
+                return true;
+            }
+
+            username = "";
+            return false;
+        }
+
+        if (_participants.TryGetValue(EntityKey.HashOf(usernameOrKey), out var byName) &&
+            string.Equals(byName, usernameOrKey, StringComparison.Ordinal))
+        {
+            username = byName;
+            return true;
+        }
+
+        username = "";
+        return false;
+    }
+
+    /// <summary>Game is frozen for new commands while its routing row is being re-pointed.</summary>
+    public bool IsMigrating => Volatile.Read(ref _migrationState) == 1;
+
+    /// <summary>Target of the migration in progress, or null when the game is active.</summary>
+    public GameMigrationTarget? MigrationTarget => IsMigrating ? _migrationTarget : null;
+
+    /// <summary>
+    /// Freezes the game. Returns false when a migration is already in progress or the target
+    /// partition is the current one.
+    /// </summary>
+    public bool TryBeginMigration(int fromPartition, int toPartition, DateTimeOffset requestedAt)
+    {
+        if (fromPartition == toPartition)
+            return false;
+
+        lock (_migrationGate)
+        {
+            if (_migrationState != 0)
+                return false;
+
+            _migrationTarget = new GameMigrationTarget(fromPartition, toPartition, requestedAt);
+            Volatile.Write(ref _migrationState, 1);
+            return true;
+        }
+    }
+
+    /// <summary>Unfreezes the game without moving it (the migration barrier could not be queued).</summary>
+    public void AbortMigration()
+    {
+        lock (_migrationGate)
+        {
+            _migrationTarget = null;
+            Volatile.Write(ref _migrationState, 0);
+        }
+    }
+
+    /// <summary>Unfreezes the game after its routing row has been re-pointed to the target partition.</summary>
+    public void CompleteMigration()
+    {
+        var target = _migrationTarget;
+        lock (_migrationGate)
+        {
+            _migrationTarget = null;
+            Volatile.Write(ref _migrationState, 0);
+        }
+
+        if (target is not null)
+        {
+            RecordEvent(
+                "migrated",
+                null,
+                null,
+                0,
+                0,
+                $"Game moved from worker #{target.FromPartition} to worker #{target.ToPartition}.");
+            Version++;
+            PublishSnapshot();
+        }
+    }
 
     /// <summary>Default ship of a participant (ship with ShipId == username).</summary>
     public PlayerShip GetShip(string username)
@@ -110,7 +237,7 @@ public sealed class GameSession
         ship = null;
         error = null;
 
-        if (!_participants.Contains(username))
+        if (!HasParticipant(username))
         {
             error = $"Player '{username}' is not a participant of game '{GameId}'.";
             return false;
@@ -154,7 +281,7 @@ public sealed class GameSession
         Tick = 0;
         Status = GameStatus.InProgress;
         WinnerUsername = null;
-        ApplyArenaSpawn();
+        ApplyArenaSpawn(activate: true);
         Volatile.Write(ref _autoTickEnabled, enableAutoTick ? 1 : 0);
         RecordEvent("reset", null, null, 0, 0, "Arena reset for a new battle.");
         Version++;
@@ -551,7 +678,17 @@ public sealed class GameSession
         }
     }
 
-    private void ApplyArenaSpawn()
+    private bool HasCustomSpawn() =>
+        _shipOrder.Any(shipId =>
+            _rules.ForShip(shipId) is { SpawnX: not null, SpawnY: not null });
+
+    /// <summary>
+    /// Places every ship. Explicit <c>spawn</c> coordinates from the per-ship rules always win
+    /// (with the optional <c>angle</c>, facing "0/8" by default); otherwise the default side
+    /// layout is used. A game created without arena spawn leaves its ships untouched at (0,0),
+    /// inactive, but still honours explicit spawn coordinates (ships stay inactive until Start).
+    /// </summary>
+    private void ApplyArenaSpawn(bool activate)
     {
         var spawnX = Math.Max(4, _rules.ArenaHalfWidth - 8);
         for (var participantIndex = 0; participantIndex < _participantOrder.Count; participantIndex++)
@@ -562,6 +699,20 @@ public sealed class GameSession
             for (var shipIndex = 0; shipIndex < shipIds.Count; shipIndex++)
             {
                 var ship = _ships[shipIds[shipIndex]];
+                var shipRules = _rules.ForShip(ship.ShipId);
+                if (shipRules.SpawnX is int customX && shipRules.SpawnY is int customY)
+                {
+                    ship.ResetForArena(
+                        new Vector(customX, customY),
+                        new Angle(shipRules.SpawnAngleSteps ?? 0, 8),
+                        shipRules,
+                        activate);
+                    continue;
+                }
+
+                if (!activate)
+                    continue;
+
                 var lane = FleetLane(shipIndex);
 
                 Vector position;
@@ -583,7 +734,7 @@ public sealed class GameSession
                     angle = new Angle(2 * (participantIndex % 4), 8);
                 }
 
-                ship.ResetForArena(position, angle, _rules.ForShip(ship.ShipId));
+                ship.ResetForArena(position, angle, shipRules);
             }
         }
     }
@@ -620,5 +771,9 @@ public sealed class GameSession
             new ArenaBoundsSnapshot(_rules.ArenaHalfWidth, _rules.ArenaHalfHeight),
             _shipOrder.Select(id => _ships[id].ToArenaSnapshot()).ToArray(),
             _projectiles.Select(p => p.ToSnapshot()).ToArray(),
-            _events.ToArray());
+            _events.ToArray())
+        {
+            GameKey = GameKey.Text,
+            UserKeys = _userKeys
+        };
 }

@@ -103,12 +103,16 @@
 | Требование | Статус | Файл / комментарий |
 |---|---|---|
 | Маршрутизация игры в partition | Есть | `Routing/HashRoutingTable.cs` |
-| Детерминированный hash | Есть | FNV-1a в `HashRoutingTable.cs` |
-| Один `game_id` в одну partition | Есть | `HashRoutingTable.cs` |
+| Таблица маршрутизации «хэш игры → воркер» | Есть | `Routing/HashRoutingTable.cs` (`ConcurrentDictionary<ulong, GameRoute>`), ключи — `Routing/EntityKey.cs` |
+| Сверка участника по хэшу | Есть | `Games/GameSession.cs` (`TryResolveParticipant`), `Middleware/ParticipantValidationMiddleware.cs` |
+| Таблица маршрутизации «хэш игры → воркер» | Есть | `Routing/HashRoutingTable.cs` (`ConcurrentDictionary<ulong, GameRoute>`), ключи — `Routing/EntityKey.cs` |
+| Сверка участника по хэшу | Есть | `Games/GameSession.cs` (`TryResolveParticipant`), `Middleware/ParticipantValidationMiddleware.cs` |
+| Детерминированный hash | Есть | 64-битный FNV-1a в `Routing/EntityKey.cs` (`HashOf`) |
+| Один `game_id` в одну partition | Есть | `Routing/HashRoutingTable.cs`: строка «хэш → partition»; меняется только переносом игры (`TryReassign`) |
 | Каталог игр | Есть | `Games/InMemoryGameRegistry.cs` |
 | Создание игры | Есть | `Program.cs`, `POST /games` |
 | Получение списка игр | Есть | `GET /games` |
-| Получение состояния игры | Есть | `GET /games/{gameId}` |
+| Получение состояния игры | Есть | `GET /games/{gameId}` (по имени или по ключу `g.<16 hex>`), в снимке `game_key` и `user_keys` |
 | Распределённый каталог игр | Нет | `InMemoryGameRegistry` |
 | Репликация каталога | Нет | Нет БД/registry service |
 | Consistent hashing/ring | Нет | Используется простой `hash % partitionCount` |
@@ -192,6 +196,7 @@
 |---|---|---|
 | Настройка числа worker-ов | Есть | `Server:Workers:WorkerCount` |
 | Масштабирование при старте | Есть | Partition создаются из Options |
+| Перераспределение игр между воркерами без рестарта | Есть | `POST /admin/games/{gameId}/migrate` (заморозка → барьер → `TryReassign`), `docs/adr/ADR-10-keys-routing-table-and-migration.md` |
 | Динамическое увеличение/уменьшение | Нет | Требуется restart |
 | Autoscaling | Нет | Нет HPA/metrics-driven scaling |
 | Горизонтальное масштабирование между серверами | Нет | Нет общего брокера, каталога или координации |
@@ -298,19 +303,22 @@
 
 | Требование | Статус | Файл / комментарий |
 |---|---|---|
-| Перенос игры между worker-ами | Нет | Нет migration protocol |
-| Перенос ownership partition | Нет | Нет ownership registry |
+| Перенос игры между worker-ами | Частично | Внутри одного процесса: `POST /admin/games/{gameId}/migrate`, `CommandProcessing/SystemHandlers/MigrateGameSystemCommandHandler.cs`. Между серверами — нет |
+| Перенос ownership partition | Есть | `Routing/HashRoutingTable.cs`, `TryReassign` (строка «хэш игры → partition») |
 | Hot migration между серверами | Нет | Нет migration API/protocol |
-| Freeze/drain игры перед миграцией | Нет | Есть только общий shutdown drain |
-| Передача состояния игры | Нет | Нет migration snapshot serialization |
-| Передача очереди команд | Нет | Нет transfer protocol |
+| Freeze/drain игры перед миграцией | Есть | `GameSession.TryBeginMigration` (freeze), барьер `MigrateGame` в текущей партиции; на время заморозки команды получают `503` |
+| Передача состояния игры | Частично | Внутри процесса состояние не сериализуется (общая память); между серверами — нет |
+| Передача очереди команд | Частично | Барьер гарантирует, что всё, поставленное до заморозки, выполняется на старом воркере до переключения маршрута |
 | Защита от split-brain | Нет | Нет lease/fencing token/epoch/leader election |
-| Журнал миграций | Нет | Нет migration log |
-| Idempotent migration | Нет | Нет |
-| Rollback миграции | Нет | Нет |
+| Журнал миграций | Частично | `Routing/InMemoryGameMigrationJournal.cs` (в памяти, последние 100), поле `migrations` в `GET /admin/state` |
+| Idempotent migration | Частично | Тот же воркер → `200 unchanged`; повтор во время миграции → `409`; при сбое постановки барьера игра размораживается |
+| Rollback миграции | Нет | Обратный перенос — отдельным запросом `/migrate` |
 | Cluster membership | Нет | Нет |
 
-Текущий hash-routing работает только внутри одного процесса и фиксированного количества partition:
+Hash-routing работает внутри одного процесса и фиксированного количества partition. Строка таблицы
+«хэш игры → partition» хранится явно и переназначается на лету (`TryReassign`) — это и есть
+перенос игры между воркерами. По умолчанию партиция = `hash % WorkerCount`, поэтому смена
+`WorkerCount` требует рестарта и перераспределяет игры:
 
 `SpaceBattle.Server/Routing/HashRoutingTable.cs`
 
@@ -409,6 +417,9 @@
 17. In-memory game snapshots.
 18. Определение победителя и финального состояния.
 19. Базовый API управления simulation.
+20. Ключи (64-битные хэши) игр и игроков, сверка запросов по хэшу.
+21. Таблица маршрутизации «хэш игры → воркер» и перенос игры между воркерами одного процесса.
+22. Журнал переносов (в памяти) и пик глубины очереди в админ-состоянии.
 
 ## Реализовано только частично
 
@@ -419,6 +430,7 @@
 5. Наблюдаемость: есть обычные structured logs, но нет полноценной metrics/tracing системы.
 6. Control API: есть игровые administrative endpoints, но нет отдельного защищённого node control plane.
 7. Планировщик: есть `PeriodicTimer`, но нет полноценного scheduler-а с приоритетами и fairness.
+8. Миграция игр: перенос между воркерами одного процесса есть, между серверами, постоянный журнал и откат — нет.
 
 ## Полностью отсутствует
 
@@ -436,17 +448,15 @@
 12. JWT/API key/mTLS authentication.
 13. Audit log.
 14. Разделение Public Plane и Control Plane.
-15. Миграция между worker-ами.
-16. Hot migration между серверами.
-17. Split-brain protection.
-18. Migration journal.
-19. Cluster membership.
-20. Distributed game registry.
-21. Distributed queue.
-22. Dynamic worker scaling.
-23. Ruleset registry/versioning/hot reload.
-24. Node drain/shutdown management API.
-25. Production-grade secret storage.
+15. Hot migration между серверами.
+16. Split-brain protection.
+17. Cluster membership.
+18. Distributed game registry.
+19. Distributed queue.
+20. Dynamic worker scaling.
+21. Ruleset registry/versioning/hot reload.
+22. Node drain/shutdown management API.
+23. Production-grade secret storage.
 
 ## Общий вывод
 
@@ -460,4 +470,4 @@
 - `CommandProcessing/InMemoryCommandStatusStore.cs`;
 - `RateLimiting/TokenBucketRateLimiter.cs`.
 
-Поэтому сервер пока не является распределённой отказоустойчивой node-платформой из полного чек-листа: отсутствуют durable persistence, WAL, восстановление, миграция игр, cluster coordination, split-brain protection, RBAC, audit, внешняя телеметрия и streaming API.
+Поэтому сервер пока не является распределённой отказоустойчивой node-платформой из полного чек-листа: отсутствуют durable persistence, WAL, восстановление, миграция игр между серверами, cluster coordination, split-brain protection, RBAC, audit, внешняя телеметрия и streaming API.

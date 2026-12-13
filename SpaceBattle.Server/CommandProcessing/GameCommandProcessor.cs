@@ -43,41 +43,54 @@ public sealed class GameCommandProcessor : ICommandProcessor
             return ValueTask.FromResult(CommandExecutionResult.Failure($"Game '{envelope.GameId}' was not found."));
         }
 
+        // Single writer per game. The gate is normally uncontended because one worker owns a
+        // game; during a migration it keeps a straggler (a command admitted just before the
+        // freeze and queued after the migration barrier) from mutating the game concurrently
+        // with its new worker.
+        lock (session.ExecutionGate)
+        {
+            return ValueTask.FromResult(ProcessResolved(session, command));
+        }
+    }
+
+    private CommandExecutionResult ProcessResolved(GameSession session, QueuedCommand command)
+    {
+        var envelope = command.Envelope;
         if (command.IsSystemCommand)
         {
-            return ValueTask.FromResult(ProcessSystemCommand(session, envelope.Command));
+            return ProcessSystemCommand(session, envelope.Command);
         }
 
         if (!session.HasParticipant(envelope.Username))
         {
-            return ValueTask.FromResult(CommandExecutionResult.Failure($"Player '{envelope.Username}' is not a participant."));
+            return CommandExecutionResult.Failure($"Player '{envelope.Username}' is not a participant.");
         }
 
         if (!_playerHandlers.TryGetValue(envelope.Command.Type, out var handler))
         {
-            return ValueTask.FromResult(CommandExecutionResult.Failure($"Unsupported command type '{envelope.Command.Type}'."));
+            return CommandExecutionResult.Failure($"Unsupported command type '{envelope.Command.Type}'.");
         }
 
         // Fleet routing: an explicit ship_id addresses that specific ship, otherwise the default ship.
         if (!_argumentParser.TryParseOptionalShipId(envelope.Command.Args, out var shipId, out var parseError))
         {
-            return ValueTask.FromResult(CommandExecutionResult.Failure(parseError ?? "Invalid ship_id argument."));
+            return CommandExecutionResult.Failure(parseError ?? "Invalid ship_id argument.");
         }
 
         if (!session.TryResolveShip(envelope.Username, shipId, out var ship, out var resolveError))
         {
-            return ValueTask.FromResult(CommandExecutionResult.Failure(resolveError ?? "Ship was not found."));
+            return CommandExecutionResult.Failure(resolveError ?? "Ship was not found.");
         }
 
         if (!handler.TryCreateCommand(session, ship!, envelope.Command, out var domainCommand, out var validationError))
         {
-            return ValueTask.FromResult(CommandExecutionResult.Failure(validationError ?? "Invalid command arguments."));
+            return CommandExecutionResult.Failure(validationError ?? "Invalid command arguments.");
         }
 
         domainCommand!.Execute();
         session.AdvanceVersion(command.Sequence);
 
-        return ValueTask.FromResult(CommandExecutionResult.Success(ship!.ToSnapshot(session.Version)));
+        return CommandExecutionResult.Success(ship!.ToSnapshot(session.Version));
     }
 
     private CommandExecutionResult ProcessSystemCommand(GameSession session, CommandPayload payload)

@@ -396,7 +396,13 @@
           <div class="ai-cta-row">
             <button class="battle" id="btnDuel" onclick="startAiDuel()">⚔️ Запустить дуэль 2 ИИ</button>
             <button class="danger" onclick="stopAiDuel()">Стоп ИИ</button>
-            <button class="primary" onclick="sendSimultaneousDemo()">⚡ Параллельный залп</button>
+            <button class="primary" onclick="sendSimultaneousDemo()"
+                    title="Отправляет 4 команды одновременно от двух игроков. Сброс арены — только когда залпу не из чего стрелять: игра закончена, корабли ещё не расставлены или автотики остановлены">⚡ Параллельный залп</button>
+          </div>
+          <div style="font-size:11px; color:var(--muted); margin-top:6px;">
+            «Параллельный залп» отправляет 4 команды от двух игроков одновременно и не трогает позиции идущего боя.
+            Сброс арены (корабли встают на стартовые позиции) нужен только законченному бою и игре, где корабли ещё не расставлены;
+            если остановлены только автотики — они включаются без сброса.
           </div>
 
           <div class="row-2">
@@ -511,7 +517,7 @@
           <button class="small" onclick="clearLogs()">Очистить</button>
         </div>
         <div id="logList" class="log-list"></div>
-        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ» или «⚡ Параллельный залп», чтобы увидеть одновременную работу двух кораблей.</pre>
+        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ» или «⚡ Параллельный залп», чтобы увидеть одновременную работу двух кораблей. Команды адресуются ключами игры и игрока (game_key / user_keys).</pre>
       </section>
     </div>
   </main>
@@ -535,6 +541,8 @@
       selectedLogId: null,
       aiRunning: false,
       aiAbort: null,
+      aiCursor: {},
+      keyLoggedFor: null,
       selectedShipId: null
     };
 
@@ -724,6 +732,15 @@
           appState.prevSnapshot = appState.snapshot;
           appState.snapshot = snap;
           appState.snapshotReceivedAt = performance.now();
+          if (snap.game_key && appState.keyLoggedFor !== snap.game_key) {
+            appState.keyLoggedFor = snap.game_key;
+            addLog({
+              httpStatus: 200,
+              label: '🔑 КЛЮЧИ',
+              summary: `game_key=${snap.game_key} · user_keys=${JSON.stringify(snap.user_keys || {})}`,
+              details: { game_key: snap.game_key, user_keys: snap.user_keys }
+            });
+          }
           processSnapshotVisuals(snap);
         }
 
@@ -783,6 +800,8 @@
           addLog({ httpStatus: 200, actor: ev.actor, label: `⛽ OUT OF FUEL ${ev.target ?? ''}`, summary: ev.message, details: ev });
         } else if (ev.type === 'cooldown') {
           addLog({ httpStatus: 200, actor: ev.actor, label: `🕒 FIRE COOLDOWN`, summary: ev.message, details: ev });
+        } else if (ev.type === 'migrated') {
+          addLog({ httpStatus: 200, label: '🔀 MIGRATED', summary: ev.message, details: ev });
         }
       }
     }
@@ -828,8 +847,19 @@
       }
     }
 
+    // Сверка идентификаторов по ключам: как только сервер прислал game_key и user_keys
+    // текущей игры, команды адресуются ключами (хэшами), а не именами.
+    function keyEnvelope(username) {
+      const snap = appState.snapshot;
+      if (!snap || snap.game_id !== currentGameId() || !snap.game_key || !snap.user_keys) {
+        return { gameId: currentGameId(), user: username };
+      }
+      return { gameId: snap.game_key, user: snap.user_keys[username] || username };
+    }
+
     async function postCommand(username, type, args, silent = false) {
-      const payload = { username, game_id: currentGameId(), command: { type, args } };
+      const { gameId, user } = keyEnvelope(username);
+      const payload = { username: user, game_id: gameId, command: { type, args } };
       try {
         const res = await fetch(`${apiBase()}/command`, {
           method: 'POST',
@@ -896,8 +926,8 @@
   "fuel": { "enabled": true, "initial": 30, "burn_per_move": 2 },
   "ship_collision_damage": 10,
   "objects": {
-    "player1": { "initial_hp": 120 },
-    "player2": { "fuel": 40 }
+    "player1": { "initial_hp": 120, "spawn": [-12, 4], "angle": "0/8" },
+    "player2": { "fuel": 40, "spawn": [12, -4], "angle": "4/8" }
   }
 }`;
 
@@ -1001,9 +1031,19 @@
       }
     }
 
-    // Демонстрация одновременных параллельных запросов от двух игроков
+    // Демонстрация одновременных параллельных запросов от двух игроков. Arena reset only when the
+    // salvo has nothing to shoot from: a battle in progress keeps its positions.
     async function sendSimultaneousDemo() {
-      await resetArenaOnly(true);
+      await pollArenaState();
+      const snap = appState.snapshot;
+      const anyShipInPlay = (snap && snap.ships || []).some(ship => ship.is_active && ship.is_alive);
+      if (!snap || snap.status !== 'in_progress' || !anyShipInPlay) {
+        // Finished battle, or ships that were never spawned (a fresh game starts at (0, 0)).
+        await resetArenaOnly(true);
+      } else if (!snap.auto_tick) {
+        // Ticks are stopped: turn them on without moving the ships.
+        await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}/simulation/start`, { method: 'POST' });
+      }
       await Promise.all([
         postCommand('player1', 'Thrust', { velocity: [2, 2] }),
         postCommand('player2', 'Thrust', { velocity: [-2, -1] }),
@@ -1051,67 +1091,90 @@
         if (snap && snap.status === 'finished') break;
 
         if (snap && snap.ships && snap.ships.length >= 2) {
-          const me = snap.ships.find(s => s.username === username);
-          const enemy = snap.ships.find(s => s.username !== username);
+          const mine = snap.ships.filter(s => s.username === username && s.is_alive);
+          const foes = snap.ships.filter(s => s.username !== username && s.is_alive);
 
-          if (me && enemy && me.is_alive && enemy.is_alive) {
+          if (mine.length > 0 && foes.length > 0) {
             stepCounter++;
-            const dx = enemy.position[0] - me.position[0];
-            const dy = enemy.position[1] - me.position[1];
-            const dist = Math.hypot(dx, dy) || 1;
+            const single = mine.length === 1;
+            // Rate limit — 4 команды в секунду на игрока: при флоте каждый шаг бот тратит не
+            // более 2 команд и раздаёт их кораблям по кругу, так занят весь флот.
+            const budget = single ? 99 : 2;
+            const cursor = (appState.aiCursor[username] || 0) % mine.length;
+            appState.aiCursor[username] = cursor + 1;
 
-            // 1. Проверка угрозы от вражеских снарядов
-            const incoming = (snap.projectiles || []).find(p =>
-              p.owner !== username &&
-              Math.hypot(p.position[0] - me.position[0], p.position[1] - me.position[1]) < 9
-            );
-
-            // 2. Вычисляем желаемый вектор скорости
-            let vx, vy;
-            if (incoming) {
-              // Перпендикулярное уклонение от снаряда
-              vx = Math.sign(-incoming.velocity[1] || 1) * 2;
-              vy = Math.sign(incoming.velocity[0] || 1) * 2;
-            } else if (style === 'aggressor') {
-              // Агрессор сближается по дуге и держит дистанцию ~8-12
-              const approach = dist > 10 ? 1 : (dist < 6 ? -1 : 0);
-              const strafeSign = (Math.floor(stepCounter / 5) % 2 === 0) ? 1 : -1;
-              vx = Math.round((dx / dist) * 2 * approach + (-dy / dist) * strafeSign * 1.5);
-              vy = Math.round((dy / dist) * 2 * approach + (dx / dist) * strafeSign * 1.5);
-            } else {
-              // Фланкер маневрирует перпендикулярно и постоянно меняет высоту
-              const strafeSign = (Math.floor(stepCounter / 4) % 2 === 0) ? -1 : 1;
-              const pull = dist > 14 ? 1 : (dist < 8 ? -1 : 0);
-              vx = Math.round((dx / dist) * pull + (-dy / dist) * strafeSign * 2);
-              vy = Math.round((dy / dist) * pull + (dx / dist) * strafeSign * 2);
-            }
-
-            vx = Math.max(-2, Math.min(2, vx));
-            vy = Math.max(-2, Math.min(2, vy));
-            if (vx === 0 && vy === 0) vy = style === 'aggressor' ? 1 : -1;
-
-            // 3. Поворот носа к цели (с упреждением)
-            const leadX = enemy.position[0] + enemy.velocity[0] * 2 - me.position[0];
-            const leadY = enemy.position[1] + enemy.velocity[1] * 2 - me.position[1];
-            const desiredAngle = Math.atan2(leadY, leadX);
-            let desiredStep = Math.round((desiredAngle / (Math.PI * 2)) * 8) % 8;
-            if (desiredStep < 0) desiredStep += 8;
-            const curStep = angleStepsFromStr(me.angle);
-            let diff = (desiredStep - curStep + 8) % 8;
-            if (diff > 4) diff -= 8;
-
-            // Отправляем тактические команды (соблюдая rate limit ~4 cmd/sec)
             const actions = [];
-            if (me.velocity[0] !== vx || me.velocity[1] !== vy) {
-              actions.push(postCommand(username, 'Thrust', { velocity: [vx, vy] }, false));
-            }
-            if (diff !== 0) {
-              actions.push(postCommand(username, 'Rotate', { delta: diff }, true));
-            }
-            if (stepCounter % 2 === 0) {
-              actions.push(postCommand(username, 'Fire', {
-                direction: [Math.round(leadX * 10), Math.round(leadY * 10)]
-              }, false));
+            for (let n = 0; n < mine.length && actions.length < budget; n++) {
+              const me = mine[(cursor + n) % mine.length];
+              const shipArgs = single ? {} : { ship_id: me.ship_id };
+              const enemy = foes.reduce((best, foe) =>
+                Math.hypot(foe.position[0] - me.position[0], foe.position[1] - me.position[1]) <
+                Math.hypot(best.position[0] - me.position[0], best.position[1] - me.position[1]) ? foe : best);
+              const dx = enemy.position[0] - me.position[0];
+              const dy = enemy.position[1] - me.position[1];
+              const dist = Math.hypot(dx, dy) || 1;
+
+              // 1. Проверка угрозы от вражеских снарядов
+              const incoming = (snap.projectiles || []).find(p =>
+                p.owner !== username &&
+                Math.hypot(p.position[0] - me.position[0], p.position[1] - me.position[1]) < 9
+              );
+
+              // 2. Вычисляем желаемый вектор скорости
+              let vx, vy;
+              if (incoming) {
+                // Перпендикулярное уклонение от снаряда
+                vx = Math.sign(-incoming.velocity[1] || 1) * 2;
+                vy = Math.sign(incoming.velocity[0] || 1) * 2;
+              } else if (style === 'aggressor') {
+                // Агрессор сближается по дуге и держит дистанцию ~8-12
+                const approach = dist > 10 ? 1 : (dist < 6 ? -1 : 0);
+                const strafeSign = (Math.floor(stepCounter / 5) % 2 === 0) ? 1 : -1;
+                vx = Math.round((dx / dist) * 2 * approach + (-dy / dist) * strafeSign * 1.5);
+                vy = Math.round((dy / dist) * 2 * approach + (dx / dist) * strafeSign * 1.5);
+              } else {
+                // Фланкер маневрирует перпендикулярно и постоянно меняет высоту
+                const strafeSign = (Math.floor(stepCounter / 4) % 2 === 0) ? -1 : 1;
+                const pull = dist > 14 ? 1 : (dist < 8 ? -1 : 0);
+                vx = Math.round((dx / dist) * pull + (-dy / dist) * strafeSign * 2);
+                vy = Math.round((dy / dist) * pull + (dx / dist) * strafeSign * 2);
+              }
+
+              vx = Math.max(-2, Math.min(2, vx));
+              vy = Math.max(-2, Math.min(2, vy));
+              if (vx === 0 && vy === 0) vy = style === 'aggressor' ? 1 : -1;
+
+              // 3. Поворот носа к цели (с упреждением)
+              const leadX = enemy.position[0] + enemy.velocity[0] * 2 - me.position[0];
+              const leadY = enemy.position[1] + enemy.velocity[1] * 2 - me.position[1];
+              const desiredAngle = Math.atan2(leadY, leadX);
+              let desiredStep = Math.round((desiredAngle / (Math.PI * 2)) * 8) % 8;
+              if (desiredStep < 0) desiredStep += 8;
+              const curStep = angleStepsFromStr(me.angle);
+              let diff = (desiredStep - curStep + 8) % 8;
+              if (diff > 4) diff -= 8;
+
+              // Отправляем тактические команды (соблюдая rate limit ~4 cmd/sec)
+              const thrust = (me.velocity[0] !== vx || me.velocity[1] !== vy) ? { velocity: [vx, vy] } : null;
+              const fire = stepCounter % 2 === 0
+                ? { direction: [Math.round(leadX * 10), Math.round(leadY * 10)] }
+                : null;
+
+              if (single) {
+                // Один корабль: манёвр, поворот и залп одновременно.
+                if (thrust) actions.push(postCommand(username, 'Thrust', thrust, false));
+                if (diff !== 0) actions.push(postCommand(username, 'Rotate', { delta: diff }, true));
+                if (fire) actions.push(postCommand(username, 'Fire', fire, false));
+              } else {
+                // Флот: одна команда на корабль за шаг — сначала нос к цели, затем манёвр, затем залп.
+                if (diff !== 0) {
+                  actions.push(postCommand(username, 'Rotate', Object.assign({ delta: diff }, shipArgs), true));
+                } else if (thrust) {
+                  actions.push(postCommand(username, 'Thrust', Object.assign(thrust, shipArgs), false));
+                } else if (fire) {
+                  actions.push(postCommand(username, 'Fire', Object.assign(fire, shipArgs), false));
+                }
+              }
             }
 
             if (actions.length > 0) {

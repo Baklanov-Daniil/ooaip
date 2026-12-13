@@ -36,10 +36,15 @@ public sealed class CommandEndpointMiddleware(
             return;
         }
 
-        var envelope = State(context).Envelope!;
+        var state = State(context);
+        var envelope = state.Envelope!;
         var commandId = Guid.NewGuid().ToString("N");
         var sequence = sequenceGenerator.Next();
-        var partition = routingTable.Resolve(envelope.GameId);
+
+        // A resolved session is addressed by its key: a row lookup by hash in the routing table.
+        var partition = state.Game is { } session
+            ? routingTable.PartitionOf(session.GameKey)
+            : routingTable.Resolve(envelope.GameId);
         var queuedCommand = new QueuedCommand(
             commandId,
             sequence,

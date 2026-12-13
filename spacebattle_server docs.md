@@ -28,10 +28,10 @@ SpaceBattle.Server/
 ├── Games/                       # Игровые сессии, флот (PlayerShip по ship_id), правила (GameRulesAdapter/GameSessionSpec), реестр
 ├── CommandProcessing/           # Диспетчер команд, парсер аргументов, хранилище статусов
 │   ├── Handlers/                # Пользовательские команды (Start, Stop, Move, Rotate, NoOp, Thrust, Fire)
-│   └── SystemHandlers/          # Системные команды (Tick, ResetArena, SetAutoTick)
+│   └── SystemHandlers/          # Системные команды (Tick, ResetArena, SetAutoTick, MigrateGame)
 ├── Games/                       # Игровые сессии, корабли (IMoving, IRotating), снаряды (Projectile), реестр
 ├── RateLimiting/                # Per-player Token Bucket с TTL и LRU-вытеснением
-├── Routing/                     # Детерминированная маршрутизация game_id -> partition
+├── Routing/                     # Ключи-хэши (EntityKey), таблица «хэш игры -> partition», журнал миграций
 ├── Health/                      # Состояние готовности worker-ов для /ready
 ├── wwwroot/index.html           # 2D-арена, создание игры с файлом правил и селектор корабля флота
 ├── wwwroot/admin.html           # Админ-панель воркеров (очереди, загруженность, игры)
@@ -46,7 +46,7 @@ SpaceBattle.Server/
 | **Configuration** | `ServerOptions`, `SimulationOptions`, `ServerOptionsValidator`, `KestrelServerOptionsSetup` | Загрузка структурированных параметров, проверка граничных условий при запуске, передача порта и `MaxRequestBodySize` в Kestrel |
 | **Contracts** | `CommandEnvelope`, `QueuedCommand`, `CommandAcceptedResponse`, `CommandStatusResponse`, `GameArenaContracts`, `ErrorResponse` | Контракты транспортного уровня, отделённые от доменных типов `SpaceBattle.Lib` |
 | **Middleware** | `UnhandledExceptionMiddleware` ... `CommandEndpointMiddleware` | Последовательная защита, чтение тела, строгая валидация JSON, проверка доступа, rate limiting и постановка в очередь |
-| **Routing** | `IRoutingTable`, `HashRoutingTable` | Детерминированное отображение `game_id` в номер партиции $[0, \text{WorkerCount} - 1]$ (32-битный FNV-1a) |
+| **Routing** | `IRoutingTable`, `HashRoutingTable` | Детерминированное отображение `game_id` в номер партиции $[0, \text{WorkerCount} - 1]$ (64-битный FNV-1a, `EntityKey.HashOf`); строка таблицы «хэш игры → partition» хранится явно и переназначается при переносе игры (`TryReassign`) |
 | **Queues** | `ICommandEnqueuer`, `ICommandQueueConsumer`, `ICommandQueueState`, `PartitionedCommandQueue`, `MonotonicSequenceGenerator` | Ограниченная буферизация команд по партициям, backpressure (`Reject` / `Wait`), монотонная нумерация `ack` |
 | **Workers** | `CommandWorkerService`, `GameTickService` | Потребление партиций (1 async-loop на 1 партицию), периодическая отправка системных тиков (`PeriodicTimer`), изоляция ошибок, корректный drain при остановке |
 | **CommandProcessing** | `ICommandProcessor`, `GameCommandProcessor`, `IGameCommandHandler`, `ISystemCommandDispatcher`, `ISystemCommandHandler`, `JsonCommandArgumentParser`, `InMemoryCommandStatusStore` | Разбор аргументов, создание и запуск команд `SpaceBattle.Lib`, обработка системных команд арены, фиксация жизненного цикла команд |
@@ -172,6 +172,13 @@ CommandWorkerService (partition N)  <--- также получает систе�
 
 Тело должно строго соответствовать схеме JSON: корневой объект обязан содержать ровно поля `username`, `game_id` и `command` (`type` + `args`). Лишние и дублирующиеся ключи запрещены. Возвращает `202 Accepted` с заголовком `Location: /commands/{command_id}`.
 
+В `game_id` и `username` можно передать не имя, а **ключ** — 64-битный хэш имени в форме
+`g.<16 hex>` для игры и `u.<16 hex>` для игрока. Ключи приходят в снимке игры (`game_key`,
+`user_keys`); по ключу сервер находит игру, участника и партицию одним обращением к
+хэш-таблице, не вычисляя хэш на каждом запросе. Ключ идентифицирует, но не аутентифицирует:
+хэш имени может посчитать любой. Ключ «не того вида» (`u.…` в `game_id`) или неизвестный
+хэш даёт `404`/`403` так же, как неизвестное имя.
+
 #### Поддерживаемые игровые команды (`command.type`, регистронезависимо)
 
 | Тип | Допустимые поля `args` | Доменное действие (`SpaceBattle.Lib` / `GameSession`) |
@@ -198,10 +205,11 @@ CommandWorkerService (partition N)  <--- также получает систе�
 
 | Метод и путь | Назначение |
 | :--- | :--- |
-| `GET /games` | Список всех зарегистрированных матчей и их текущих снимков |
-| `GET /games/{gameId}` | Lock-free снимок арены (`GameStateSnapshot`): все корабли (позиция, скорость, угол, HP, очки), снаряды, события тика, номер тика, статус матча и победитель |
+| `GET /games` | Список всех зарегистрированных матчей и их текущих снимков (по именам; с ключами `game_key`/`user_keys`) |
+| `GET /games/{gameId}` | По имени или по ключу `g.<16 hex>`: lock-free снимок арены (`GameStateSnapshot`): все корабли (позиция, скорость, угол, HP, очки), снаряды, события тика, номер тика, статус матча и победитель; ключи `game_key` и `user_keys` (имя → ключ) |
 | `POST /games` | Создание нового матча (`game_id`, `participants`, `auto_tick`, `arena_spawn`, `fleet`/`fleet_size`, `rules`) |
-| `GET /admin/state` | Состояние воркеров для админ-панели: очереди, загруженность, статистика обработки и игры по партициям |
+| `GET /admin/state` | Состояние воркеров для админ-панели: очереди (включая пик глубины `peak_queue_depth`), загруженность, статистика обработки, игры по партициям с `migration_state` и журнал переносов `migrations` |
+| `POST /admin/games/{gameId}/migrate` | Перенос игры на другого воркера: тело `{"partition": n}`; игра замораживается, барьер `MigrateGame` переключает строку таблицы маршрутизации |
 
 #### Файл правил (`rules`) и флотилия
 
@@ -215,7 +223,7 @@ CommandWorkerService (partition N)  <--- также получает систе�
   "projectile": { "speed": 3, "damage": 20, "ttl_ticks": 20 },
   "fuel":       { "enabled": true, "initial": 30, "burn_per_move": 2 },
   "ship_collision_damage": 10,
-  "objects": { "player1": { "initial_hp": 120 }, "player2-2": { "fuel": 40 } }
+  "objects": { "player1": { "initial_hp": 120, "spawn": [-12, 4] }, "player2-2": { "fuel": 40, "spawn": [12, -4] } }
 }
 ```
 
@@ -224,6 +232,11 @@ CommandWorkerService (partition N)  <--- также получает систе�
 объекту** (ключ — `ship_id`). При включённом топливе движение на тике выполняется как
 `MacroCommand([MoveCommand, сжигание топлива])`, пустой бак останавливает корабль
 (событие `out_of_fuel`).
+
+С 13.12.2026 в `objects` можно задать точку и курс появления корабля: `"spawn": [x, y]`
+(`|x| < half_width`, `|y| < half_height`, иначе `400`) и `"angle": "n/8"` (`n` = 0..7,
+`0/8` — вверх). Явные координаты побеждают стандартную расстановку по сторонам арены и
+работают даже без `arena_spawn`; сброс арены возвращает корабль в его точку.
 
 Флотилия: `fleet` (`{"player1": 2, "player2": 3}`) или `fleet_size` (всем участникам,
 1..8). `ship_id` кораблей: `player1` (основной), `player1-2`, `player1-3`, ... Победа
@@ -245,16 +258,17 @@ CommandWorkerService (partition N)  <--- также получает систе�
 | HTTP-код | Заголовки | Причина |
 | :--- | :--- | :--- |
 | `200 OK` | — | Успешный ответ `/commands/{id}`, `/games*`, `/health`, `/ready` |
-| `202 Accepted` | `Location` | Команда (или системная операция арены) принята и поставлена в очередь |
+| `202 Accepted` | `Location` | Команда (или системная операция арены) принята и поставлена в очередь; запрошен перенос игры (`/admin/games/{id}/migrate`) |
 | `400 Bad Request` | — | Невалидный JSON, пустое тело, лишние/дублирующиеся поля, неверные параметры |
 | `403 Forbidden` | — | Пользователь `username` не является участником `game_id` |
 | `404 Not Found` | — | Игра `game_id`, команда `commandId` или HTTP-маршрут не найдены |
+| `409 Conflict` | — | Перенос игры уже идёт: игра заморожена другой миграцией |
 | `405 Method Not Allowed` | `Allow: POST` | Вызов `/command` методом, отличным от `POST` |
 | `408 Request Timeout` | — | Превышен `ReadTimeoutMilliseconds` при чтении тела запроса |
 | `413 Payload Too Large` | — | Превышен `MaxBodyBytes` (по `Content-Length` или при потоковом чтении) |
 | `429 Too Many Requests` | `Retry-After` | Превышен per-player Token Bucket |
 | `500 Internal Server Error` | — | Непредвиденная ошибка сервера (без утечки внутренних деталей и stack trace) |
-| `503 Service Unavailable` | `Retry-After: 1` (и `Connection: close` при переполнении парсинга) | Исчерпан `MaxConcurrentParsing`, заполнена очередь, сервер останавливается или не готов (`/ready`) |
+| `503 Service Unavailable` | `Retry-After: 1` (и `Connection: close` при переполнении парсинга) | Исчерпан `MaxConcurrentParsing`, заполнена очередь, сервер останавливается или не готов (`/ready`); игра заморожена на время переноса на другого воркера либо барьер переноса не удалось поставить в очередь |
 
 ---
 
@@ -301,6 +315,12 @@ CommandWorkerService (partition N)  <--- также получает систе�
 (busy time / uptime) и время последней команды; для каждой игры — партиция (воркер),
 статус, тик, auto-tick, топливо, участники и число кораблей. Кнопка **«Открыть бой»**
 ведёт на `index.html?game=<id>` — арену конкретной игры (текущее состояние боя).
+
+Дополнительно (13.12.2026): колонка **«Пик очереди»** — максимальная глубина очереди партиции
+с момента старта (`peak_queue_depth`; текущая глубина между опросами успевает вернуться к нулю,
+поэтому «0/1024» в колонке заполнения — ещё не простой); колонка **«Миграция»** с кнопкой
+**«Перенести → W#n»** (вызывает `POST /admin/games/{gameId}/migrate`) и таблица
+**«Журнал миграций»** (`migrations`: откуда, куда, когда и за сколько миллисекунд).
 * кнопки проверки защит сервера (`429 Rate Limit`, `400`, `403`, `404`, `405`) и JSON-инспектор.
 
 ### Внешний Python-клиент параллельных ИИ (`scripts/ai_battle_demo.py`)
@@ -343,6 +363,9 @@ Server__Http__Port=5090 Server__Queue__FullPolicy=Wait dotnet run --project Spac
 | `ServerQueueAndShutdownTests.cs` | Переполнение очереди при `Reject` и `Wait`, отмена HTTP до и после постановки в очередь, graceful drain при остановке и маркировка `cancelled` при истечении таймаута |
 | `ServerArenaAndAiBattleTests.cs` | Параллельные команды `Thrust` и `Fire` от двух игроков + `Tick`, движение снарядов, попадание через `CollisionMath` и победа, авто-тики `GameTickService`, `POST /games` и `GET /games/{gameId}` |
 | `TokenBucketRateLimiterTests.cs` | Burst-лимит, пополнение токенов, независимость игроков, вытеснение по TTL |
+| `ServerKeysUnitTests.cs` | Ключи (`EntityKey`), таблица маршрутизации по хэшу, реестр и сессия по ключам, журнал миграций, обработчик и диспетчер переноса, правила спавна, пик глубины очереди |
+| `ServerKeysIntegrationTests.cs` | Ключи в `/command` и admin-эндпоинтах, зарезервированные имена, `/admin/state` с пиком и миграциями, перенос туда и обратно, заморозка игры, отмена миграции, спавн-правила и их отказы |
+| `ServerCommandProcessorTests.cs` | Собственные проверки `GameCommandProcessor` (неизвестная игра, чужой корабль, системные команды, карта обработчиков) |
 
 ---
 
@@ -352,6 +375,7 @@ Server__Http__Port=5090 Server__Queue__FullPolicy=Wait dotnet run --project Spac
 * Реестр игр, очередь команд, хранилище статусов и rate limiter работают **in-memory** — данные теряются при перезапуске и не синхронизируются между несколькими экземплярами сервиса.
 * Аутентификация ограничена проверкой `username` по списку участников игры (без JWT/подписей и настройки HTTPS/TLS).
 * Изменение параметров конфигурации требует перезапуска сервера.
+* Перенос игры между воркерами (`POST /admin/games/{gameId}/migrate`) работает только внутри одного процесса; между серверами миграции нет.
 
 Архитектурные решения подробно зафиксированы в `docs/adr/`:
 * `ADR-01-kestrel-http-boundary.md` — выбор Kestrel и HTTP-граница;
@@ -362,3 +386,5 @@ Server__Http__Port=5090 Server__Queue__FullPolicy=Wait dotnet run --project Spac
 * `ADR-06-command-status-contract-and-shutdown.md` — контракт `202 Accepted`, статусы команд и graceful shutdown;
 * `ADR-07-solid-architecture-and-extensibility.md` — строгое соблюдение SOLID и ролевые интерфейсы;
 * `ADR-08-realtime-tick-loop-and-parallel-ai.md` — синхронизированный игровой цикл (Tick Loop), боевая симуляция и параллельные ИИ.
+* `ADR-09-fleets-rules-and-admin.md` — файлы правил, флотилия, физика только на тике, админ-панель;
+* `ADR-10-keys-routing-table-and-migration.md` — ключи-хэши, таблица маршрутизации и перенос игр между воркерами.

@@ -27,8 +27,17 @@ public sealed record ProjectileRules(int Speed, int Damage, int TtlTicks);
 /// <summary>Fuel rule section: enables fuel gameplay, initial fuel and burn per movement tick.</summary>
 public sealed record FuelRules(bool Enabled, int Initial, int BurnPerMove);
 
-/// <summary>Per-object overrides (by ship id, e.g. "player1" or "player1-2") on top of the common ship rules.</summary>
-public sealed record ShipObjectRules(int? InitialHp, int? Fuel);
+/// <summary>
+/// Per-object overrides (by ship id, e.g. "player1" or "player1-2") on top of the common ship
+/// rules: HP, fuel and the explicit spawn point (<see cref="SpawnX"/>/<see cref="SpawnY"/> are
+/// always set as a pair; <see cref="SpawnAngleSteps"/> is the heading in eighth turns, 0..7).
+/// </summary>
+public sealed record ShipObjectRules(
+    int? InitialHp,
+    int? Fuel,
+    int? SpawnX = null,
+    int? SpawnY = null,
+    int? SpawnAngleSteps = null);
 
 /// <summary>
 /// Fully resolved rules for a single game after merging GameRules over the SimulationOptions
@@ -47,12 +56,18 @@ public sealed record EffectiveGameRules(
         Ships.TryGetValue(shipId, out var rules) ? rules : EffectiveShipRules.Default;
 }
 
-/// <summary>Resolved per-ship rules: HP, weapon cooldown and (optionally) fuel parameters.</summary>
+/// <summary>
+/// Resolved per-ship rules: HP, weapon cooldown, (optionally) fuel parameters and (optionally)
+/// an explicit spawn point with heading in eighth turns.
+/// </summary>
 public sealed record EffectiveShipRules(
     int InitialHp,
     int FireCooldownTicks,
     int? InitialFuel,
-    int BurnPerMove)
+    int BurnPerMove,
+    int? SpawnX = null,
+    int? SpawnY = null,
+    int? SpawnAngleSteps = null)
 {
     public static EffectiveShipRules Default { get; } = new(100, 3, null, 1);
 }
