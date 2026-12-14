@@ -606,6 +606,10 @@ public sealed class ServerAdminOperationsTests
         held.Wait();
         var dump = client.PostAsync("/admin/dump", null);
 
+        // The dump takes the maintenance gate only when it reaches the held game: wait for it
+        // before racing the restore, otherwise the restore may win the gate and answer 200.
+        await WaitUntilAsync("the dump to start", async () => (await GetAdminAsync(client)).Maintenance == "dump");
+
         var restore = await client.PostAsync("/admin/restore", new StringContent("[]", Encoding.UTF8, "application/json"));
 
         Assert.Equal(HttpStatusCode.Conflict, restore.StatusCode);
