@@ -546,7 +546,7 @@
       selectedShipId: null
     };
 
-    // Open a specific battle via /index.html?game=<game_id> (used by the admin panel).
+    // Open a specific battle via /?game=<game_id> (or /index.html?game=...); used by the admin panel.
     {
       const params = new URLSearchParams(window.location.search);
       const gameParam = params.get('game');

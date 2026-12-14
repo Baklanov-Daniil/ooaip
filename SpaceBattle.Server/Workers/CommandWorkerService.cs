@@ -82,25 +82,46 @@ public sealed class CommandWorkerService(
         MarkRemainingAsCancelled();
     }
 
+    /// <summary>
+    /// One worker per partition. A partition stopped by an administrator gets its channel
+    /// completed, so this loop drains what is left, leaves, and then sleeps until the partition is
+    /// started again — then it picks up the new channel and goes on. Only the host's shutdown
+    /// token ends the loop for good.
+    /// </summary>
     private async Task RunPartitionLoopAsync(int partition, CancellationToken stoppingToken)
     {
-        var reader = queue.GetPartitionReader(partition);
-
-        try
+        while (true)
         {
-            await foreach (var command in reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+            try
             {
-                await ProcessSingleCommandAsync(command, stoppingToken).ConfigureAwait(false);
+                var reader = queue.GetPartitionReader(partition);
+                var processed = 0;
+                await foreach (var command in reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    await ProcessSingleCommandAsync(command, stoppingToken).ConfigureAwait(false);
+                    processed++;
+                }
+
+                if (stoppingToken.IsCancellationRequested)
+                    return;
+
+                logger.LogInformation(
+                    "Partition worker {Partition} stopped by administrator after {Processed} command(s); waiting for a restart",
+                    partition,
+                    processed);
+                await queue.WaitForPartitionRestartAsync(partition, stoppingToken).ConfigureAwait(false);
+                logger.LogInformation("Partition worker {Partition} started again by administrator", partition);
             }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            logger.LogInformation("Partition worker {Partition} cancelled during shutdown", partition);
-        }
-        catch (Exception ex)
-        {
-            logger.LogCritical(ex, "Unexpected fatal error in partition worker {Partition}", partition);
-            throw;
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                logger.LogInformation("Partition worker {Partition} cancelled during shutdown", partition);
+                return;
+            }
+            catch (Exception ex)
+            {
+                logger.LogCritical(ex, "Unexpected fatal error in partition worker {Partition}", partition);
+                throw;
+            }
         }
     }
 

@@ -41,4 +41,13 @@ public interface IRoutingTable
     /// this is the only write a migration performs.
     /// </summary>
     bool TryReassign(in EntityKey key, int partition);
+
+    /// <summary>True while the partition (worker) is stopped by an administrator.</summary>
+    bool IsPartitionStopped(int partition);
+
+    /// <summary>Marks a partition stopped or running; new games land only on running partitions.</summary>
+    void SetPartitionStopped(int partition, bool stopped);
+
+    /// <summary>Number of partitions whose worker is not stopped.</summary>
+    int RunningPartitionCount { get; }
 }

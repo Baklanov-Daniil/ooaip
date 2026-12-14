@@ -1,5 +1,6 @@
 using SpaceBattle.Server.CommandProcessing;
 using SpaceBattle.Server.Contracts;
+using SpaceBattle.Server.Health;
 using SpaceBattle.Server.Queues;
 using SpaceBattle.Server.Routing;
 
@@ -12,7 +13,8 @@ public sealed class CommandEndpointMiddleware(
     IRoutingTable routingTable,
     ICommandStatusWriter statusWriter,
     TimeProvider timeProvider,
-    ILogger<CommandEndpointMiddleware> logger) : ServerMiddlewareBase(next)
+    ILogger<CommandEndpointMiddleware> logger,
+    ServerMaintenanceState? maintenance = null) : ServerMiddlewareBase(next)
 {
     public async Task InvokeAsync(HttpContext context)
     {
@@ -33,6 +35,19 @@ public sealed class CommandEndpointMiddleware(
         {
             logger.LogWarning("Rejected command: server is shutting down");
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+            return;
+        }
+
+        // Dump/restore (ТЗ 2.3): while a consistent copy is being taken, no command is admitted,
+        // so the queues drain and the sessions do not change under the dump.
+        if (maintenance is { IsSuspended: true })
+        {
+            logger.LogWarning("Rejected command: {Reason} is in progress", maintenance.Reason);
+            await WriteErrorAsync(
+                context,
+                StatusCodes.Status503ServiceUnavailable,
+                $"Server is in maintenance ({maintenance.Reason}); retry in a second",
+                retryAfterSeconds: 1);
             return;
         }
 
@@ -110,6 +125,21 @@ public sealed class CommandEndpointMiddleware(
                     commandId,
                     envelope.GameId);
                 await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+                return;
+
+            case QueueEnqueueOutcome.PartitionStopped:
+                statusWriter.Remove(commandId);
+                logger.LogWarning(
+                    "Rejected command {CommandId} (game={GameId}, type={CommandType}): worker {Partition} is stopped",
+                    commandId,
+                    envelope.GameId,
+                    envelope.Command.Type,
+                    partition);
+                await WriteErrorAsync(
+                    context,
+                    StatusCodes.Status503ServiceUnavailable,
+                    $"Worker #{partition} is stopped",
+                    retryAfterSeconds: 1);
                 return;
 
             case QueueEnqueueOutcome.ClientCancelled:

@@ -15,9 +15,30 @@ public sealed record AdminPartitionState(
     [property: JsonPropertyName("failed_total")] long FailedTotal,
     [property: JsonPropertyName("busy_ms")] long BusyMilliseconds,
     [property: JsonPropertyName("utilization")] double Utilization,
-    [property: JsonPropertyName("last_processed_at")] DateTimeOffset? LastProcessedAt)
+    [property: JsonPropertyName("last_processed_at")] DateTimeOffset? LastProcessedAt,
+    [property: JsonPropertyName("worker_state")] string WorkerState)
 {
-    [property: JsonPropertyName("peak_queue_depth")] public long PeakQueueDepth { get; init; }
+    /// <summary>True while the worker loop of this partition is stopped by an administrator.</summary>
+    public bool IsStopped => WorkerState == StoppedState;
+
+    public const string RunningState = "running";
+    public const string StoppedState = "stopped";
+}
+
+/// <summary>
+/// Command queue of one partition for the "Очередь игр" section: current and peak depth,
+/// how busy the worker is and whether its loop is running.
+/// </summary>
+public sealed record AdminQueueState(
+    [property: JsonPropertyName("index")] int Index,
+    [property: JsonPropertyName("queue_depth")] int QueueDepth,
+    [property: JsonPropertyName("peak_queue_depth")] long PeakQueueDepth,
+    [property: JsonPropertyName("queue_capacity")] int QueueCapacity,
+    [property: JsonPropertyName("queue_fill")] double QueueFill,
+    [property: JsonPropertyName("utilization")] double Utilization,
+    [property: JsonPropertyName("worker_state")] string WorkerState)
+{
+    [property: JsonPropertyName("games")] public int Games { get; init; }
 }
 
 /// <summary>One game as seen from the admin panel: which worker partition owns it and its live state.</summary>
@@ -47,4 +68,13 @@ public sealed record AdminStateResponse(
     [property: JsonPropertyName("games")] IReadOnlyList<AdminGameInPartitionState> Games)
 {
     [property: JsonPropertyName("migrations")] public IReadOnlyList<GameMigrationRecord> Migrations { get; init; } = [];
+
+    /// <summary>Command queues of the partitions for the "Очередь игр" section.</summary>
+    [property: JsonPropertyName("queues")] public IReadOnlyList<AdminQueueState> Queues { get; init; } = [];
+
+    /// <summary>
+    /// Reason shown while a dump or restore is in progress ("dump" / "restore"), or null.
+    /// While it is set, new player and system commands are answered with 503.
+    /// </summary>
+    [property: JsonPropertyName("maintenance")] public string? Maintenance { get; init; }
 }

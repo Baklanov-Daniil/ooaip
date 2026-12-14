@@ -384,11 +384,14 @@ Hash-routing работает внутри одного процесса и фи
 | API запуска simulation | Есть | `POST /games/{gameId}/simulation/start` |
 | API остановки simulation | Есть | `POST /games/{gameId}/simulation/stop` |
 | API ручного tick | Есть | `POST /games/{gameId}/tick` |
-| Node status API | Частично | `/health` и `/ready` |
-| Node drain API | Нет | Нет административного drain endpoint |
-| Node shutdown API | Нет | Нет |
-| Worker resize API | Нет | Нет |
-| Migration API | Нет | Нет |
+| Node status API | Частично | `/health`, `/ready`, `GET /admin/state` |
+| Node drain API | Частично | Один воркер: `POST /admin/workers/{partition}/stop` (только без игр и с пустой очередью, тело `{"confirm": true}`); Drain всего узла — только graceful shutdown |
+| Node shutdown API | Нет | Нет административного shutdown endpoint |
+| Worker resize API | Частично | `POST /admin/workers/{partition}/stop` и `/start` останавливают и запускают партицию; число воркеров (`WorkerCount`) без рестарта не меняется |
+| Worker force-stop | Есть | Тело `{"confirm": true, "force": true}`: останавливает воркер с ожидающими командами и помечает их `cancelled` |
+| Force-end игры | Есть | `POST /admin/games/{gameId}/force-end` — `200 {status, winner, tick}`, `404`, `409` (уже завершена или мигрирует) |
+| Migration API | Есть | `POST /admin/games/{gameId}/migrate` (`{"partition": n}`), в пределах одного процесса |
+| Dump / restore API | Есть | `POST /admin/dump` (массив `GameDumpRecord`, заголовок `X-Dump-Size-Bytes`), `POST /admin/restore` (`restored_games`, `skipped_existing`); на время — `503` для `/command` |
 | Rules reload API | Нет | Нет |
 | Admin authentication | Нет | Управляющие endpoints не отделены и не защищены RBAC |
 
@@ -419,12 +422,15 @@ Hash-routing работает внутри одного процесса и фи
 19. Базовый API управления simulation.
 20. Ключи (64-битные хэши) игр и игроков, сверка запросов по хэшу.
 21. Таблица маршрутизации «хэш игры → воркер» и перенос игры между воркерами одного процесса.
-22. Журнал переносов (в памяти) и пик глубины очереди в админ-состоянии.
+22. Журнал переносов (в памяти) и пик глубины очереди в админ-состоянии (секция «Очередь игр», `queues`).
+23. Остановка и запуск отдельного воркера (`POST /admin/workers/{partition}/stop` и `/start`), таблица маршрутизации помнит остановленные партиции.
+24. Принудительное завершение игры администратором (`POST /admin/games/{gameId}/force-end`).
+25. Дамп и восстановление всех игр администратором (`POST /admin/dump`, `POST /admin/restore`) с окном обслуживания.
 
 ## Реализовано только частично
 
 1. Безопасность: есть `username` и membership check, но нет authentication/RBAC.
-2. Snapshot: есть только оперативный snapshot в памяти.
+2. Snapshot: есть только оперативный snapshot в памяти и ручной дамп/восстановление через администратора (без WAL и автоматического восстановления после сбоя).
 3. State management: есть version/tick/sequence, но нет transaction log и rollback.
 4. Изоляция игр: изоляция команд есть, но нет process/container isolation.
 5. Наблюдаемость: есть обычные structured logs, но нет полноценной metrics/tracing системы.
@@ -436,7 +442,7 @@ Hash-routing работает внутри одного процесса и фи
 
 1. WAL.
 2. Durable snapshots.
-3. Restore/replay после рестарта.
+3. Restore/replay после рестарта — автоматически; ручное восстановление из сохранённого дампа (`POST /admin/restore`) есть.
 4. State deltas.
 5. Event bus.
 6. SSE.
@@ -455,7 +461,7 @@ Hash-routing работает внутри одного процесса и фи
 19. Distributed queue.
 20. Dynamic worker scaling.
 21. Ruleset registry/versioning/hot reload.
-22. Node drain/shutdown management API.
+22. Node shutdown management API (остановка и запуск одного воркера есть, узла — нет).
 23. Production-grade secret storage.
 
 ## Общий вывод

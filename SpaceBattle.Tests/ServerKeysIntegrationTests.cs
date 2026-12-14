@@ -244,13 +244,20 @@ public sealed class ServerKeysIntegrationTests
 
         var admin = await GetAdminAsync(client);
         Assert.Equal(3, admin.Partitions.Count);
+        Assert.Equal(3, admin.Queues.Count);
+        // The peak lives in the "Очередь игр" section now, not in the worker row.
+        Assert.All(admin.Partitions, p => Assert.Equal(AdminPartitionState.RunningState, p.WorkerState));
         // A partition that ever received a command has a peak of at least 1, even when the worker
         // took every command straight out of the writer's hands.
-        Assert.All(admin.Partitions, p =>
+        var enqueuedByIndex = admin.Partitions.ToDictionary(p => p.Index, p => p.EnqueuedTotal);
+        Assert.All(admin.Queues, q =>
         {
-            Assert.InRange(p.PeakQueueDepth, 0, p.QueueCapacity);
-            Assert.True(p.PeakQueueDepth >= 1 || p.EnqueuedTotal == 0, $"partition {p.Index}");
+            Assert.InRange(q.PeakQueueDepth, 0, q.QueueCapacity);
+            Assert.True(q.PeakQueueDepth >= 1 || enqueuedByIndex[q.Index] == 0, $"partition {q.Index}");
         });
+        Assert.Contains(admin.Queues, q => q.PeakQueueDepth >= 1);
+        Assert.Equal(1, admin.Queues.Sum(q => q.Games));
+        Assert.All(admin.Queues, q => Assert.InRange(q.Utilization, 0, 1));
 
         var game = admin.Games.Single(g => g.GameId == "match-42");
         Assert.Equal((int)(EntityKey.ForGame("match-42").Hash % 3UL), game.Partition);
@@ -314,8 +321,14 @@ public sealed class ServerKeysIntegrationTests
         Assert.Equal(
             new[] { "completed_at", "from_partition", "game_id", "requested_at", "to_partition" },
             recordJson);
+        // The worker row no longer carries the peak: it moved to the "Очередь игр" section.
         var partitionJson = raw.RootElement.GetProperty("partitions")[0].EnumerateObject().Select(p => p.Name).ToArray();
-        Assert.Contains("peak_queue_depth", partitionJson);
+        Assert.DoesNotContain("peak_queue_depth", partitionJson);
+        Assert.Contains("worker_state", partitionJson);
+        var queueJson = raw.RootElement.GetProperty("queues")[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+            new[] { "games", "index", "peak_queue_depth", "queue_capacity", "queue_depth", "queue_fill", "utilization", "worker_state" },
+            queueJson);
         var gameJson = raw.RootElement.GetProperty("games")[0].EnumerateObject().Select(p => p.Name).ToArray();
         Assert.Contains("migration_state", gameJson);
         Assert.Contains("migration_target_partition", gameJson);

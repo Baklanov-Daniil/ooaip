@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server.CommandProcessing;
 using SpaceBattle.Server.CommandProcessing.SystemHandlers;
@@ -436,6 +437,40 @@ public sealed class MigrateGameSystemCommandHandlerTests
         public override DateTimeOffset GetUtcNow() => CompletedAt;
     }
 
+    // Keeps the level of what was logged, to tell a slow migration from a normal one.
+    private sealed class LevelLogger : ILogger<MigrateGameSystemCommandHandler>
+    {
+        public List<LogLevel> Levels { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) => Levels.Add(logLevel);
+    }
+
+    [Theory]
+    [InlineData(200, LogLevel.Information)]
+    [InlineData(5_000, LogLevel.Warning)]
+    public void LatencyOfTheMigrationIsLogged(double latencyMs, LogLevel expectedLevel)
+    {
+        var (session, table, journal, _) = NewFixture();
+        Assert.True(table.TryGet(GameId, out var route));
+        Assert.True(session.TryBeginMigration(route.Partition, (route.Partition + 1) % 4, CompletedAt.AddMilliseconds(-latencyMs)));
+        var logger = new LevelLogger();
+        var handler = new MigrateGameSystemCommandHandler(table, journal, new FixedTimeProvider(), logger);
+
+        Assert.True(handler.TryExecute(session, Payload, out var error));
+
+        Assert.Null(error);
+        Assert.Equal([expectedLevel], logger.Levels);
+    }
+
     // A session that was registered through a registry and therefore owns a routing row.
     private static (GameSession Session, HashRoutingTable Table, InMemoryGameMigrationJournal Journal, MigrateGameSystemCommandHandler Handler)
         NewFixture()
@@ -458,7 +493,7 @@ public sealed class MigrateGameSystemCommandHandlerTests
     [Fact]
     public void CommandTypeIsMigrateGame()
     {
-        var (_, _, _, handler) = NewFixture();
+        var handler = NewFixture().Handler;
         Assert.Equal(SystemCommandTypes.MigrateGame, handler.CommandType);
     }
 
@@ -550,6 +585,12 @@ public sealed class MigrateGameSystemCommandHandlerTests
         }
 
         public bool TryReassign(in EntityKey key, int partition) => throw new InvalidOperationException("routing table is down");
+
+        public bool IsPartitionStopped(int partition) => false;
+
+        public void SetPartitionStopped(int partition, bool stopped) => throw new InvalidOperationException("routing table is down");
+
+        public int RunningPartitionCount => PartitionCount;
     }
 }
 
@@ -952,13 +993,14 @@ public sealed class QueuePeakDepthTests
 
 }
 
-/// <summary>Wiring sanity: QueueEnqueueOutcome.Blocked exists for the migration admission gate.</summary>
+//// <summary>Wiring sanity: the admission gate outcomes of migrations and of stopped workers exist.</summary>
 public sealed class QueueOutcomeTests
 {
     [Fact]
-    public void BlockedIsTheLastOutcome()
+    public void MigrationAndStoppedWorkerOutcomesExist()
     {
         Assert.Equal("Blocked", QueueEnqueueOutcome.Blocked.ToString());
-        Assert.Equal(5, Enum.GetValues<QueueEnqueueOutcome>().Length);
+        Assert.Equal("PartitionStopped", QueueEnqueueOutcome.PartitionStopped.ToString());
+        Assert.Equal(6, Enum.GetValues<QueueEnqueueOutcome>().Length);
     }
 }

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using SpaceBattle.Server.Contracts;
 using SpaceBattle.Server.Games;
 using SpaceBattle.Server.Routing;
@@ -14,8 +15,15 @@ namespace SpaceBattle.Server.CommandProcessing.SystemHandlers;
 public sealed class MigrateGameSystemCommandHandler(
     IRoutingTable routingTable,
     IGameMigrationJournal journal,
-    TimeProvider timeProvider) : ISystemCommandHandler
+    TimeProvider timeProvider,
+    ILogger<MigrateGameSystemCommandHandler>? logger = null) : ISystemCommandHandler
 {
+    /// <summary>
+    /// A migration slower than this is logged as a warning: the game stayed frozen all that
+    /// time and its commands were answered with 503.
+    /// </summary>
+    public static readonly TimeSpan SlowMigrationThreshold = TimeSpan.FromSeconds(1);
+
     public string CommandType => SystemCommandTypes.MigrateGame;
 
     public bool TryExecute(GameSession session, CommandPayload payload, out string? error)
@@ -37,12 +45,26 @@ public sealed class MigrateGameSystemCommandHandler(
             }
 
             session.CompleteMigration();
+            var completedAt = timeProvider.GetUtcNow();
             journal.Record(new GameMigrationRecord(
                 session.GameId,
                 target.FromPartition,
                 target.ToPartition,
                 target.RequestedAt,
-                timeProvider.GetUtcNow()));
+                completedAt));
+
+            // Migration latency monitoring: from the request to the unfreezing of the game.
+            var latency = completedAt - target.RequestedAt;
+            if (logger is not null)
+            {
+                logger.Log(
+                    latency > SlowMigrationThreshold ? LogLevel.Warning : LogLevel.Information,
+                    "Game {GameId} migrated from worker #{From} to worker #{To} in {LatencyMs} ms",
+                    session.GameId,
+                    target.FromPartition,
+                    target.ToPartition,
+                    latency.TotalMilliseconds);
+            }
         }
         catch
         {

@@ -3,7 +3,8 @@ namespace SpaceBattle.Server.Queues;
 /// <summary>
 /// Live snapshot of one partition's bounded command queue. PeakDepth is the largest depth seen
 /// since server start: a worker that keeps up empties the queue between two admin polls, so the
-/// current depth alone always shows an idle queue.
+/// current depth alone always shows an idle queue. Stopped marks a partition halted by an
+/// administrator: it takes no commands until it is started again.
 /// </summary>
 public sealed record PartitionQueueStats(
     int Index,
@@ -11,7 +12,8 @@ public sealed record PartitionQueueStats(
     int Capacity,
     long EnqueuedTotal,
     long RejectedTotal,
-    long PeakDepth);
+    long PeakDepth,
+    bool Stopped = false);
 
 /// <summary>
 /// Read-side diagnostics of the partitioned command queue for the admin panel

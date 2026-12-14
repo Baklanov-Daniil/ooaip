@@ -9,6 +9,10 @@ namespace SpaceBattle.Server.Queues;
 /// Bounded partitioned command queue backed by one Channel&lt;QueuedCommand&gt; per worker.
 /// Implements segregated interfaces for readiness checks, HTTP producers, background consumers
 /// and admin-panel diagnostics.
+///
+/// Besides the global shutdown (Complete), a single partition can be stopped by an administrator
+/// and started again: stopping completes that partition's channel (its worker drains what is left
+/// and exits), starting gives it a fresh channel and wakes the worker loop.
 /// </summary>
 public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueConsumer, ICommandQueueDiagnostics
 {
@@ -20,10 +24,14 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
     private readonly long[] _peakDepths;
     private readonly long[] _depths;
     private readonly ChannelReader<QueuedCommand>[] _readers;
+    private readonly int[] _stopped;
+    private readonly TaskCompletionSource[] _restartSignals;
     private int _completed;
 
     public PartitionedCommandQueue(IOptions<ServerOptions> options)
     {
+        ArgumentNullException.ThrowIfNull(options);
+
         var serverOptions = options.Value;
         var workerCount = serverOptions.Workers.WorkerCount;
         var capacity = serverOptions.Queue.CapacityPerWorker;
@@ -36,17 +44,15 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         _peakDepths = new long[workerCount];
         _depths = new long[workerCount];
         _readers = new ChannelReader<QueuedCommand>[workerCount];
+        _stopped = new int[workerCount];
+        _restartSignals = new TaskCompletionSource[workerCount];
         CapacityPerWorker = capacity;
 
         for (var i = 0; i < workerCount; i++)
         {
-            _partitions[i] = Channel.CreateBounded<QueuedCommand>(new BoundedChannelOptions(capacity)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.Wait
-            });
+            _partitions[i] = CreatePartitionChannel(capacity);
             _readers[i] = new DepthTrackingReader(_partitions[i].Reader, this, i);
+            _restartSignals[i] = NewSignal();
         }
     }
 
@@ -55,6 +61,11 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
     public int CapacityPerWorker { get; }
 
     public bool IsAccepting => Volatile.Read(ref _completed) == 0;
+
+    public bool IsPartitionStopped(int partition) =>
+        (uint)partition < (uint)_stopped.Length && Volatile.Read(ref _stopped[partition]) == 1;
+
+    public int StoppedPartitionCount => _stopped.Count(IsPartitionStopped);
 
     public IReadOnlyList<PartitionQueueStats> GetPartitionStats()
     {
@@ -67,7 +78,8 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
                 CapacityPerWorker,
                 Volatile.Read(ref _enqueuedTotals[i]),
                 Volatile.Read(ref _rejectedTotals[i]),
-                Volatile.Read(ref _peakDepths[i]));
+                Volatile.Read(ref _peakDepths[i]),
+                IsPartitionStopped(i));
         }
 
         return stats;
@@ -112,6 +124,66 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         return _readers[partition];
     }
 
+    /// <summary>
+    /// Stops one partition. Without <paramref name="force"/> it refuses while commands are still
+    /// waiting in the buffer; with it, those commands are taken out and returned in
+    /// <paramref name="abandoned"/> so the caller can cancel them. A command the worker is already
+    /// executing is never touched: the worker finishes it before it leaves.
+    /// </summary>
+    public PartitionStopOutcome TryStopPartition(int partition, bool force, out IReadOnlyList<QueuedCommand> abandoned)
+    {
+        if ((uint)partition >= (uint)_partitions.Length)
+            throw new ArgumentOutOfRangeException(nameof(partition));
+
+        abandoned = [];
+        if (Volatile.Read(ref _stopped[partition]) == 1)
+            return PartitionStopOutcome.AlreadyStopped;
+
+        // Refused before anything is touched: a command that slips in after this check is still
+        // drained by the worker (a completed channel yields everything it already holds).
+        if (!force && Volatile.Read(ref _depths[partition]) > 0)
+            return PartitionStopOutcome.QueueNotEmpty;
+
+        if (Interlocked.Exchange(ref _stopped[partition], 1) == 1)
+            return PartitionStopOutcome.AlreadyStopped;
+
+        // A fresh, uncompleted signal is installed before the channel is completed: the worker
+        // reads it only after its loop has ended and waits on it until a later StartPartition.
+        _restartSignals[partition] = NewSignal();
+        _partitions[partition].Writer.TryComplete();
+
+        if (!force)
+            return PartitionStopOutcome.Stopped;
+
+        var left = new List<QueuedCommand>();
+        while (_readers[partition].TryRead(out var command))
+        {
+            left.Add(command);
+        }
+
+        abandoned = left;
+        return PartitionStopOutcome.Stopped;
+    }
+
+    /// <summary>Gives a stopped partition a new empty queue and wakes its worker. False when it runs.</summary>
+    public bool TryStartPartition(int partition)
+    {
+        if ((uint)partition >= (uint)_partitions.Length)
+            throw new ArgumentOutOfRangeException(nameof(partition));
+
+        if (Interlocked.Exchange(ref _stopped[partition], 0) == 0)
+            return false;
+
+        _partitions[partition] = CreatePartitionChannel(CapacityPerWorker);
+        _readers[partition] = new DepthTrackingReader(_partitions[partition].Reader, this, partition);
+        Volatile.Read(ref _restartSignals[partition]).TrySetResult();
+        return true;
+    }
+
+    /// <summary>Completes when the partition is (re)started; used by its worker loop between stop and start.</summary>
+    public Task WaitForPartitionRestartAsync(int partition, CancellationToken cancellationToken = default) =>
+        Volatile.Read(ref _restartSignals[partition]).Task.WaitAsync(cancellationToken);
+
     public async ValueTask<QueueEnqueueOutcome> EnqueueAsync(QueuedCommand command, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -122,33 +194,60 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         if (cancellationToken.IsCancellationRequested)
             return QueueEnqueueOutcome.ClientCancelled;
 
-        if (!IsAccepting)
-            return QueueEnqueueOutcome.ShuttingDown;
+        // A partition that is stopped and started again while a request is in flight leaves this
+        // request holding a completed channel: one retry with the current channel is enough.
+        var outcome = await TryEnqueueAsync(command, cancellationToken).ConfigureAwait(false);
+        if (outcome == EnqueueAttempt.StaleChannel)
+            outcome = await TryEnqueueAsync(command, cancellationToken).ConfigureAwait(false);
 
-        var writer = _partitions[command.Partition].Writer;
+        return outcome switch
+        {
+            EnqueueAttempt.Enqueued => QueueEnqueueOutcome.Enqueued,
+            EnqueueAttempt.PartitionStopped => QueueEnqueueOutcome.PartitionStopped,
+            EnqueueAttempt.ShuttingDown => QueueEnqueueOutcome.ShuttingDown,
+            EnqueueAttempt.ClientCancelled => QueueEnqueueOutcome.ClientCancelled,
+            _ => QueueEnqueueOutcome.QueueFull
+        };
+    }
+
+    private enum EnqueueAttempt
+    {
+        Enqueued,
+        QueueFull,
+        ShuttingDown,
+        ClientCancelled,
+        PartitionStopped,
+        StaleChannel
+    }
+
+    private async ValueTask<EnqueueAttempt> TryEnqueueAsync(QueuedCommand command, CancellationToken cancellationToken)
+    {
+        var partition = command.Partition;
+        if (!IsAccepting)
+            return EnqueueAttempt.ShuttingDown;
+
+        if (IsPartitionStopped(partition))
+            return EnqueueAttempt.PartitionStopped;
+
+        var writer = _partitions[partition].Writer;
+        if (writer.TryWrite(command))
+        {
+            TrackEnqueued(partition);
+            return EnqueueAttempt.Enqueued;
+        }
+
+        if (IsPartitionStopped(partition))
+            return EnqueueAttempt.PartitionStopped;
+
+        // A completed channel of a partition that already runs again is the stale case, not a full buffer.
+        if (_partitions[partition].Reader.Completion.IsCompleted)
+            return EnqueueAttempt.StaleChannel;
 
         if (_fullPolicy == QueueFullPolicy.Reject)
         {
-            if (writer.TryWrite(command))
-            {
-                TrackEnqueued(command.Partition);
-                return QueueEnqueueOutcome.Enqueued;
-            }
-
-            Interlocked.Increment(ref _rejectedTotals[command.Partition]);
-            return IsAccepting
-                ? QueueEnqueueOutcome.QueueFull
-                : QueueEnqueueOutcome.ShuttingDown;
+            Interlocked.Increment(ref _rejectedTotals[partition]);
+            return IsAccepting ? EnqueueAttempt.QueueFull : EnqueueAttempt.ShuttingDown;
         }
-
-        if (writer.TryWrite(command))
-        {
-            TrackEnqueued(command.Partition);
-            return QueueEnqueueOutcome.Enqueued;
-        }
-
-        if (!IsAccepting)
-            return QueueEnqueueOutcome.ShuttingDown;
 
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         waitCts.CancelAfter(_enqueueTimeout);
@@ -156,24 +255,27 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         try
         {
             await writer.WriteAsync(command, waitCts.Token).ConfigureAwait(false);
-            TrackEnqueued(command.Partition);
-            return QueueEnqueueOutcome.Enqueued;
+            TrackEnqueued(partition);
+            return EnqueueAttempt.Enqueued;
         }
         catch (ChannelClosedException)
         {
-            return QueueEnqueueOutcome.ShuttingDown;
+            if (IsPartitionStopped(partition))
+                return EnqueueAttempt.PartitionStopped;
+
+            return !IsAccepting ? EnqueueAttempt.ShuttingDown : EnqueueAttempt.StaleChannel;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return QueueEnqueueOutcome.ClientCancelled;
+            return EnqueueAttempt.ClientCancelled;
         }
         catch (OperationCanceledException)
         {
             if (!IsAccepting)
-                return QueueEnqueueOutcome.ShuttingDown;
+                return EnqueueAttempt.ShuttingDown;
 
-            Interlocked.Increment(ref _rejectedTotals[command.Partition]);
-            return QueueEnqueueOutcome.QueueFull;
+            Interlocked.Increment(ref _rejectedTotals[partition]);
+            return EnqueueAttempt.QueueFull;
         }
     }
 
@@ -202,6 +304,17 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         return remaining;
     }
 
+    private Channel<QueuedCommand> CreatePartitionChannel(int capacity) =>
+        Channel.CreateBounded<QueuedCommand>(new BoundedChannelOptions(capacity)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+
+    private static TaskCompletionSource NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>
     /// Gives a worker the partition's channel while keeping the queue's depth in step: every
     /// command taken out through this reader is counted as dequeued. <see cref="ReadAllAsync"/>
@@ -221,13 +334,13 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
             // Counted before the channel is touched: a writer blocked on a full buffer resumes inside
             // TryRead and must not see the command being taken as still waiting.
             owner.TrackDequeued(partition);
-            if (inner.TryRead(out item))
-            {
-                return true;
-            }
+            var taken = inner.TryRead(out var command);
+            item = command!;
 
-            owner.TrackTakeAbandoned(partition);
-            return false;
+            if (!taken)
+                owner.TrackTakeAbandoned(partition);
+
+            return taken;
         }
 
         public override async ValueTask<QueuedCommand> ReadAsync(CancellationToken cancellationToken = default)

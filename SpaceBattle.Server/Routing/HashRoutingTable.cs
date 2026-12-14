@@ -15,6 +15,7 @@ namespace SpaceBattle.Server.Routing;
 public sealed class HashRoutingTable : IRoutingTable
 {
     private readonly ConcurrentDictionary<ulong, GameRoute> _routes = new();
+    private readonly int[] _stopped;
 
     [ActivatorUtilitiesConstructor]
     public HashRoutingTable(IOptions<ServerOptions> options)
@@ -28,11 +29,25 @@ public sealed class HashRoutingTable : IRoutingTable
             throw new ArgumentOutOfRangeException(nameof(partitionCount), "Partition count must be positive.");
 
         PartitionCount = partitionCount;
+        _stopped = new int[partitionCount];
     }
 
     public int PartitionCount { get; }
 
     public int Count => _routes.Count;
+
+    public bool IsPartitionStopped(int partition) =>
+        (uint)partition < (uint)_stopped.Length && Volatile.Read(ref _stopped[partition]) == 1;
+
+    public int RunningPartitionCount => _stopped.Count(static stopped => Volatile.Read(ref stopped) == 0);
+
+    public void SetPartitionStopped(int partition, bool stopped)
+    {
+        if ((uint)partition >= (uint)_stopped.Length)
+            throw new ArgumentOutOfRangeException(nameof(partition));
+
+        Volatile.Write(ref _stopped[partition], stopped ? 1 : 0);
+    }
 
     public int Resolve(string gameIdOrKey)
     {
@@ -105,5 +120,21 @@ public sealed class HashRoutingTable : IRoutingTable
         return _routes.TryUpdate(key.Hash, current with { Partition = partition }, current);
     }
 
-    private int DefaultPartition(ulong hash) => (int)(hash % (uint)PartitionCount);
+    /// <summary>
+    /// Where a game lands when it is first registered: <c>hash % partition count</c>, or the next
+    /// running partition after it when that one is stopped (a stopped worker takes no commands).
+    /// When every partition is stopped the plain hash is returned: nothing can be queued anywhere.
+    /// </summary>
+    private int DefaultPartition(ulong hash)
+    {
+        var start = (int)(hash % (uint)PartitionCount);
+        for (var offset = 0; offset < PartitionCount; offset++)
+        {
+            var candidate = (start + offset) % PartitionCount;
+            if (!IsPartitionStopped(candidate))
+                return candidate;
+        }
+
+        return start;
+    }
 }

@@ -20,6 +20,17 @@ public sealed class UnhandledExceptionMiddleware(
                 context.Request.Path);
             await WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge, "Request body is too large");
         }
+        catch (BadHttpRequestException ex)
+        {
+            // A body that cannot be read as JSON (e.g. a string where a number is expected)
+            // is a client error, not a server failure.
+            logger.LogWarning(
+                "Request {Method} {Path} rejected: unreadable request body ({Message})",
+                context.Request.Method,
+                context.Request.Path,
+                ex.Message);
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Invalid request body");
+        }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             logger.LogInformation(

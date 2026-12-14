@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server;
@@ -80,11 +83,21 @@ builder.Services.AddSingleton<ICommandProcessor, GameCommandProcessor>();
 builder.Services.AddHostedService<CommandWorkerService>();
 builder.Services.AddHostedService<GameTickService>();
 
+// Administrative maintenance: a dump or restore suspends command admission for its duration.
+builder.Services.AddSingleton<ServerMaintenanceState>();
+builder.Services.AddSingleton<GamePersistence>();
+
 var app = builder.Build();
 
 // Serve visual battle dashboard from wwwroot/index.html on GET /.
 app.UseDefaultFiles();
 app.UseStaticFiles();
+
+// "На арену" opens "/": the arena page is served for it directly.
+var arenaPagePath = Path.Combine(
+    builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
+    "index.html");
+app.MapGet("/", () => Results.Bytes(File.ReadAllBytes(arenaPagePath), "text/html"));
 
 // Explicit HTTP pipeline order:
 // 1. Global error shield (prevents leaking internals, normalizes 500/413/cancellation).
@@ -199,6 +212,7 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
 });
 
 app.MapGet("/admin/state", (
+    HttpContext http,
     ICommandQueueDiagnostics queueDiagnostics,
     IWorkerDiagnosticsReader workerDiagnostics,
     IGameStateReader stateReader,
@@ -212,6 +226,7 @@ app.MapGet("/admin/state", (
     var queueStats = queueDiagnostics.GetPartitionStats();
     var workerStats = workerDiagnostics.GetPartitionStats();
     var workerByIndex = workerStats.ToDictionary(static s => s.Index);
+    var maintenance = http.RequestServices.GetRequiredService<ServerMaintenanceState>();
 
     var partitions = queueStats.Select(q =>
     {
@@ -227,10 +242,8 @@ app.MapGet("/admin/state", (
             w?.FailedTotal ?? 0,
             w?.BusyMilliseconds ?? 0,
             w?.Utilization ?? 0,
-            w?.LastProcessedAt)
-        {
-            PeakQueueDepth = q.PeakDepth
-        };
+            w?.LastProcessedAt,
+            q.Stopped ? AdminPartitionState.StoppedState : AdminPartitionState.RunningState);
     }).ToArray();
 
     var games = stateReader.GetGameIds()
@@ -264,7 +277,304 @@ app.MapGet("/admin/state", (
         partitions,
         games)
     {
-        Migrations = migrationJournal.GetRecent()
+        Migrations = migrationJournal.GetRecent(),
+        Queues = BuildQueueStates(queueStats, partitions, games, routingTable, stateReader, sessionReader),
+        Maintenance = maintenance.Reason
+    });
+});
+
+/// <summary>
+/// Rows of the "Очередь игр" table: depth, peak depth, fill and utilization of every partition's
+/// command queue, plus the number of games it currently owns.
+/// </summary>
+static IReadOnlyList<AdminQueueState> BuildQueueStates(
+    IReadOnlyList<PartitionQueueStats> queueStats,
+    IReadOnlyList<AdminPartitionState> partitions,
+    IReadOnlyList<AdminGameInPartitionState> games,
+    IRoutingTable routingTable,
+    IGameStateReader stateReader,
+    IGameSessionReader sessionReader)
+{
+    var gamesPerPartition = new int[queueStats.Count];
+    foreach (var gameId in stateReader.GetGameIds())
+    {
+        if (sessionReader.TryGetGame(gameId, out var session))
+        {
+            var partition = routingTable.PartitionOf(session.GameKey);
+            if (partition >= 0 && partition < gamesPerPartition.Length)
+                gamesPerPartition[partition]++;
+        }
+    }
+
+    return queueStats.Select(q =>
+        new AdminQueueState(
+            q.Index,
+            q.Depth,
+            q.PeakDepth,
+            q.Capacity,
+            q.Capacity > 0 ? (double)q.Depth / q.Capacity : 0,
+            partitions[q.Index].Utilization,
+            q.Stopped ? AdminPartitionState.StoppedState : AdminPartitionState.RunningState)
+        {
+            Games = gamesPerPartition[q.Index]
+        })
+        .ToArray();
+}
+
+// Force end (ТЗ 1.3): finishes a game immediately under its execution gate, so it never
+// interleaves with a running command. Commands still queued for the game fail as for any
+// finished game; the tick service skips it from the next interval.
+app.MapPost("/admin/games/{gameId}/force-end", (
+    string gameId,
+    IGameAccessValidator access,
+    ILogger<Program> logger) =>
+{
+    if (!access.TryResolveGame(gameId, out var session))
+        return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
+
+    long tick;
+    string? winner;
+    lock (session.ExecutionGate)
+    {
+        if (session.Status != GameStatus.InProgress)
+            return Results.Json(
+                new ErrorResponse($"Game is already finished (winner: {session.WinnerUsername ?? "none"})"),
+                statusCode: StatusCodes.Status409Conflict);
+
+        if (session.IsMigrating)
+            return Results.Json(
+                new ErrorResponse("Game is being migrated to another worker"),
+                statusCode: StatusCodes.Status409Conflict);
+
+        winner = session.DetermineLeader();
+        tick = session.Tick;
+        session.ForceEnd(winner, "Administrator force end");
+    }
+
+    logger.LogInformation(
+        "Game {GameId} force-ended by administrator at tick {Tick}, winner: {Winner}",
+        gameId, tick, winner ?? "none");
+
+    return Results.Ok(new { status = "finished", winner, tick });
+});
+
+// Worker stop (ТЗ 1.1): only a partition that owns no game and has an empty queue can be
+// stopped; its loop exits, the queue stops accepting commands and new games are placed on
+// the partitions that still run.
+app.MapPost("/admin/workers/{partition:int}/stop", async (
+    int partition,
+    HttpContext http,
+    ICommandQueueConsumer queue,
+    ICommandQueueDiagnostics queueDiagnostics,
+    IWorkerDiagnosticsReader workerDiagnostics,
+    IRoutingTable routingTable,
+    IGameAccessValidator access,
+    IGameStateReader stateReader,
+    ICommandStatusWriter statusWriter,
+    ILogger<Program> logger,
+    CancellationToken ct) =>
+{
+    // The body is read by hand: bound as a parameter, a request without a body would not
+    // reach the handler at all, and the confirmation must be judged here (400, not 404).
+    var (readError, request) = await AdminProtocol.ReadStopRequestAsync(http, ct);
+    if (readError is not null)
+        return Results.Json(new ErrorResponse(readError), statusCode: StatusCodes.Status400BadRequest);
+
+    if (request is null || !request.Confirm)
+        return Results.Json(
+            new ErrorResponse("Explicit confirmation required: send {\"confirm\": true}"),
+            statusCode: StatusCodes.Status400BadRequest);
+
+    if (partition < 0 || partition >= queueDiagnostics.PartitionCount)
+        return Results.Json(
+            new ErrorResponse($"Partition must be between 0 and {queueDiagnostics.PartitionCount - 1}"),
+            statusCode: StatusCodes.Status400BadRequest);
+
+    if (queue.IsPartitionStopped(partition))
+        return Results.Ok(new { status = "stopped", partition, already_stopped = true });
+
+    var ownedGames = FindGamesOnPartition(partition, access, stateReader, routingTable);
+    if (ownedGames.Count > 0)
+        return Results.Json(
+            new
+            {
+                error = $"Worker #{partition} still owns {ownedGames.Count} game(s); migrate them to another worker first",
+                partition,
+                games = ownedGames
+            },
+            statusCode: StatusCodes.Status409Conflict);
+
+    // At least one worker must keep running, otherwise no command could be executed at all.
+    if (routingTable.RunningPartitionCount <= 1)
+        return Results.Json(
+            new ErrorResponse("Cannot stop the last running worker"),
+            statusCode: StatusCodes.Status409Conflict);
+
+    // The last command may still be executing: give the worker a moment to become idle.
+    if (!await WaitWorkerIdleAsync(partition, queueDiagnostics, workerDiagnostics, TimeSpan.FromMilliseconds(500), ct))
+    {
+        http.Response.Headers.RetryAfter = "1";
+        return Results.Json(
+            new ErrorResponse($"Worker #{partition} is still executing a command; retry in a second"),
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    var outcome = queue.TryStopPartition(partition, request.Force, out var abandoned);
+    if (outcome == PartitionStopOutcome.QueueNotEmpty)
+    {
+        http.Response.Headers.RetryAfter = "1";
+        var depth = queueDiagnostics.GetPartitionStats()[partition].Depth;
+        return Results.Json(
+            new
+            {
+                error = $"Worker #{partition} has {depth} command(s) waiting in its queue; send {StopWorkerRequest.ForceHint} to stop it and cancel them",
+                partition,
+                queue_depth = depth
+            },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    routingTable.SetPartitionStopped(partition, true);
+    var cancelledAt = DateTimeOffset.UtcNow;
+    foreach (var command in abandoned)
+    {
+        statusWriter.MarkCancelled(command.CommandId, "Worker stopped by administrator", cancelledAt);
+        // A cancelled migration barrier would otherwise leave the game frozen forever.
+        if (command.IsSystemCommand &&
+            string.Equals(command.Envelope.Command.Type, SystemCommandTypes.MigrateGame, StringComparison.Ordinal) &&
+            access.TryResolveGame(command.Envelope.GameId, out var migrating))
+        {
+            migrating.AbortMigration();
+        }
+    }
+
+    logger.LogWarning(
+        "Worker #{Partition} stopped by administrator (force: {Force}, commands cancelled: {Cancelled})",
+        partition, request.Force, abandoned.Count);
+
+    return Results.Ok(new { status = "stopped", partition, cancelled_commands = abandoned.Count });
+});
+
+// Counterpart of the stop endpoint: starts the loop of a stopped partition again.
+app.MapPost("/admin/workers/{partition:int}/start", (
+    int partition,
+    ICommandQueueConsumer queue,
+    ICommandQueueDiagnostics queueDiagnostics,
+    IRoutingTable routingTable,
+    ILogger<Program> logger) =>
+{
+    if (partition < 0 || partition >= queueDiagnostics.PartitionCount)
+        return Results.Json(
+            new ErrorResponse($"Partition must be between 0 and {queueDiagnostics.PartitionCount - 1}"),
+            statusCode: StatusCodes.Status400BadRequest);
+
+    if (!queue.IsPartitionStopped(partition))
+        return Results.Ok(new { status = "running", partition, already_running = true });
+
+    queue.TryStartPartition(partition);
+    routingTable.SetPartitionStopped(partition, false);
+    logger.LogInformation("Worker #{Partition} started again by administrator", partition);
+
+    return Results.Ok(new { status = "running", partition });
+});
+
+// Dump (ТЗ 2.3): a consistent copy of every live game. While it is taken no command is
+// admitted, so all queues are empty and every session is idle.
+app.MapPost("/admin/dump", async (
+    HttpContext http,
+    GamePersistence persistence,
+    ILogger<Program> logger,
+    CancellationToken ct) =>
+{
+    var records = await persistence.DumpAsync(ct);
+    if (records is null)
+    {
+        http.Response.Headers.RetryAfter = "2";
+        return Results.Json(
+            new ErrorResponse("A dump or restore is already in progress"),
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
+    var bytes = JsonSerializer.SerializeToUtf8Bytes(records, JsonSerializerOptions.Web);
+    http.Response.Headers[AdminProtocol.XDumpSizeBytesHeader] = bytes.Length.ToString(CultureInfo.InvariantCulture);
+    logger.LogInformation("Dump of {Games} game(s) taken: {Bytes} bytes", records.Count, bytes.Length);
+
+    return Results.Bytes(bytes, "application/json");
+});
+
+// Restore (ТЗ 2.3): the body is the array produced by the dump. Every record is validated
+// before anything is registered; one invalid record rejects the whole dump.
+app.MapPost("/admin/restore", async (
+    HttpContext http,
+    GamePersistence persistence,
+    ILogger<Program> logger,
+    CancellationToken ct) =>
+{
+    // A dump of many games is larger than the per-request limit of a player command.
+    http.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = AdminProtocol.RestoreMaxBodyBytes;
+
+    if (http.Request.ContentLength > AdminProtocol.RestoreMaxBodyBytes)
+        return Results.Json(
+            new ErrorResponse($"Restore body exceeds {AdminProtocol.RestoreMaxBodyBytes} bytes"),
+            statusCode: StatusCodes.Status413PayloadTooLarge);
+
+    GameDumpRecord[] records;
+    try
+    {
+        using var document = await JsonDocument.ParseAsync(
+            new SizeLimitedStream(http.Request.Body, AdminProtocol.RestoreMaxBodyBytes),
+            cancellationToken: ct);
+        var root = document.RootElement;
+
+        // A bare array is the canonical form; {"games": [...]} is accepted for convenience.
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("games", out var wrapped))
+            root = wrapped;
+
+        if (root.ValueKind != JsonValueKind.Array)
+            return Results.Json(
+                new ErrorResponse("Request body must be a JSON array of game dump records"),
+                statusCode: StatusCodes.Status400BadRequest);
+
+        records = root.Deserialize<GameDumpRecord[]>(JsonSerializerOptions.Web) ?? [];
+    }
+    catch (Exception ex) when (ex is JsonException or InvalidDataException)
+    {
+        return Results.Json(
+            new ErrorResponse($"Invalid dump: {ex.Message}"),
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    var outcome = persistence.Restore(records);
+    logger.LogInformation(
+        "Restore of {Records} dump record(s): {Status}, restored {Restored}, skipped {Skipped}",
+        records.Length,
+        outcome.Status,
+        outcome.Counts?.RestoredGames ?? 0,
+        outcome.Counts?.SkippedExisting ?? 0);
+
+    if (outcome.Status == RestoreStatus.Busy)
+    {
+        http.Response.Headers.RetryAfter = "2";
+        return Results.Json(
+            new ErrorResponse("A dump or restore is already in progress"),
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
+    if (outcome.Status == RestoreStatus.Rejected)
+    {
+        return Results.Json(
+            new
+            {
+                error = $"Dump rejected: {outcome.RejectedRecords.Count} invalid record(s)",
+                errors = outcome.RejectedRecords
+            },
+            statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    return Results.Ok(new
+    {
+        restored_games = outcome.Counts!.RestoredGames,
+        skipped_existing = outcome.Counts.SkippedExisting
     });
 });
 
@@ -286,6 +596,12 @@ app.MapPost("/admin/games/{gameId}/migrate", async (
     if (request.Partition < 0 || request.Partition >= routingTable.PartitionCount)
         return Results.Json(
             new ErrorResponse($"Partition must be between 0 and {routingTable.PartitionCount - 1}"),
+            statusCode: StatusCodes.Status400BadRequest);
+
+    // A stopped worker executes nothing, so a game must not be moved onto it.
+    if (routingTable.IsPartitionStopped(request.Partition))
+        return Results.Json(
+            new ErrorResponse($"Worker #{request.Partition} is stopped"),
             statusCode: StatusCodes.Status400BadRequest);
 
     var from = routingTable.PartitionOf(session.GameKey);
@@ -321,6 +637,7 @@ app.MapPost("/games/{gameId}/reset", async (
     string gameId,
     ResetArenaRequest? request,
     IGameAccessValidator access,
+    IRoutingTable routingTable,
     ISystemCommandDispatcher dispatcher,
     CancellationToken ct) =>
 {
@@ -329,12 +646,13 @@ app.MapPost("/games/{gameId}/reset", async (
 
     var autoTick = request?.AutoTick ?? true;
     var dispatched = await dispatcher.DispatchAsync(gameId, "ResetArena", new { auto_tick = autoTick }, ct);
-    return ToSystemCommandResult(dispatched);
+    return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
 app.MapPost("/games/{gameId}/simulation/start", async (
     string gameId,
     IGameAccessValidator access,
+    IRoutingTable routingTable,
     ISystemCommandDispatcher dispatcher,
     CancellationToken ct) =>
 {
@@ -342,12 +660,13 @@ app.MapPost("/games/{gameId}/simulation/start", async (
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
     var dispatched = await dispatcher.DispatchAsync(gameId, "SetAutoTick", new { enabled = true }, ct);
-    return ToSystemCommandResult(dispatched);
+    return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
 app.MapPost("/games/{gameId}/simulation/stop", async (
     string gameId,
     IGameAccessValidator access,
+    IRoutingTable routingTable,
     ISystemCommandDispatcher dispatcher,
     CancellationToken ct) =>
 {
@@ -355,12 +674,13 @@ app.MapPost("/games/{gameId}/simulation/stop", async (
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
     var dispatched = await dispatcher.DispatchAsync(gameId, "SetAutoTick", new { enabled = false }, ct);
-    return ToSystemCommandResult(dispatched);
+    return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
 app.MapPost("/games/{gameId}/tick", async (
     string gameId,
     IGameAccessValidator access,
+    IRoutingTable routingTable,
     ISystemCommandDispatcher dispatcher,
     CancellationToken ct) =>
 {
@@ -368,7 +688,7 @@ app.MapPost("/games/{gameId}/tick", async (
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
     var dispatched = await dispatcher.DispatchAsync(gameId, "Tick", args: null, ct);
-    return ToSystemCommandResult(dispatched);
+    return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
 app.MapGet("/health", () => Results.Ok(new HealthResponse("ok")));
@@ -392,7 +712,7 @@ app.MapFallback(() =>
 
 app.Run();
 
-static IResult ToSystemCommandResult(SystemCommandDispatchResult dispatched)
+static IResult ToSystemCommandResult(SystemCommandDispatchResult dispatched, string gameId, IRoutingTable routingTable)
 {
     if (dispatched.Outcome == QueueEnqueueOutcome.Enqueued && dispatched.CommandId is not null)
     {
@@ -411,10 +731,136 @@ static IResult ToSystemCommandResult(SystemCommandDispatchResult dispatched)
     {
         QueueEnqueueOutcome.ShuttingDown => "Server is shutting down",
         QueueEnqueueOutcome.Blocked => "Game is migrating to another worker",
+        QueueEnqueueOutcome.PartitionStopped => $"Worker #{routingTable.Resolve(gameId)} is stopped",
         _ => "Command queue is full"
     };
 
     return Results.Json(new ErrorResponse(message), statusCode: StatusCodes.Status503ServiceUnavailable);
 }
 
+static IReadOnlyList<string> FindGamesOnPartition(
+    int partition,
+    IGameAccessValidator access,
+    IGameStateReader stateReader,
+    IRoutingTable routingTable)
+{
+    var owned = new List<string>();
+    foreach (var gameId in stateReader.GetGameIds())
+    {
+        if (access.TryResolveGame(gameId, out var session) &&
+            routingTable.PartitionOf(session.GameKey) == partition)
+        {
+            owned.Add(gameId);
+        }
+    }
+
+    return owned;
+}
+
+/// <summary>
+/// Polls the partition until its queue is empty and every command it received was processed,
+/// or until <paramref name="timeout"/> elapsed.
+/// </summary>
+static async Task<bool> WaitWorkerIdleAsync(
+    int partition,
+    ICommandQueueDiagnostics queueDiagnostics,
+    IWorkerDiagnosticsReader workerDiagnostics,
+    TimeSpan timeout,
+    CancellationToken ct)
+{
+    var deadline = DateTime.UtcNow + timeout;
+    while (true)
+    {
+        var queue = queueDiagnostics.GetPartitionStats().FirstOrDefault(q => q.Index == partition);
+        var worker = workerDiagnostics.GetPartitionStats().FirstOrDefault(w => w.Index == partition);
+        if (queue is not null && queue.Depth == 0 && worker is not null && queue.EnqueuedTotal == worker.ProcessedTotal)
+            return true;
+
+        if (DateTime.UtcNow >= deadline)
+            return false;
+
+        await Task.Delay(10, ct);
+    }
+}
+
+/// <summary>Wraps a stream and fails with <see cref="InvalidDataException"/> past a byte limit.</summary>
 public partial class Program;
+
+/// <summary>Protocol constants of the administrative dump/restore endpoints.</summary>
+internal static class AdminProtocol
+{
+    /// <summary>Upper bound for a restore body; a dump of thousands of games fits well below it.</summary>
+    public const long RestoreMaxBodyBytes = 8L * 1024 * 1024;
+
+    public const string XDumpSizeBytesHeader = "X-Dump-Size-Bytes";
+
+    /// <summary>
+    /// Body of the worker stop endpoint: null when there is none, or an error text when it is
+    /// not valid JSON.
+    /// </summary>
+    public static async Task<(string? Error, StopWorkerRequest? Request)> ReadStopRequestAsync(
+        HttpContext http,
+        CancellationToken ct)
+    {
+        if (http.Request.ContentLength is null or 0 && !http.Request.Headers.ContainsKey("Content-Type"))
+            return (null, null);
+
+        try
+        {
+            var request = await JsonSerializer.DeserializeAsync<StopWorkerRequest>(
+                http.Request.Body, JsonSerializerOptions.Web, ct);
+            return (null, request);
+        }
+        catch (JsonException ex)
+        {
+            return ($"Invalid request body: {ex.Message}", null);
+        }
+    }
+}
+
+/// <summary>Ids of the games whose routing row points at <paramref name="partition"/>.</summary>
+
+internal sealed class SizeLimitedStream(Stream inner, long maxBytes) : Stream
+{
+    private long _read;
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override int Read(byte[] buffer, int offset, int count) =>
+        ReadInner(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer) => ReadInner(buffer);
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        var read = await inner.ReadAsync(buffer, cancellationToken);
+        Count(read);
+        return read;
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    public override void Flush() => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    private int ReadInner(Span<byte> buffer)
+    {
+        var read = inner.Read(buffer);
+        Count(read);
+        return read;
+    }
+
+    private void Count(int read)
+    {
+        _read += read;
+        if (_read > maxBytes)
+            throw new InvalidDataException($"Restore body exceeds {maxBytes} bytes");
+    }
+}

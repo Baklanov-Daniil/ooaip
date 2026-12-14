@@ -101,6 +101,34 @@ public sealed class PlayerShip : IMoving, IRotating
         ClearIntents();
     }
 
+    /// <summary>
+    /// Applies a validated dump record: position, velocity, heading, combat state and fuel.
+    /// The ship's max values come from the dump too (they were derived from its rules at creation).
+    /// Fuel is ignored when fuel rules are not enabled for the ship.
+    /// </summary>
+    public void Restore(RestoredShipState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        Position = new Vector(state.X, state.Y);
+        Velocity = new Vector(state.VelocityX, state.VelocityY);
+        CurrentAngle = state.Angle;
+        AngleSpeed = new Angle(0, 8);
+        IsActive = state.IsActive;
+        Hp = state.Hp;
+        MaxHp = state.MaxHp;
+        Score = state.Score;
+        LastFireTick = state.LastFireTick;
+        if (FuelEnabled)
+        {
+            Fuel = state.Fuel ?? 0;
+            MaxFuel = state.MaxFuel ?? 0;
+        }
+
+        OutOfFuelNotified = false;
+        ClearIntents();
+    }
+
     public ShipStateSnapshot ToSnapshot(long gameVersion) =>
         new(
             [Position[0], Position[1]],

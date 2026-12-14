@@ -113,20 +113,22 @@ try:
     check('журнал в wire-именах, как читает admin.html',
           [rec[k] for k in ('game_id', 'from_partition', 'to_partition')] == ['smoke-spawn', part, target]
           and 'requested_at' in rec and 'completed_at' in rec, rec)
-    peaks_ok = len(admin['partitions']) == 3 and all(
-        p['peak_queue_depth'] >= (1 if p['enqueued_total'] > 0 else 0)
-        and p['peak_queue_depth'] <= p['queue_capacity'] for p in admin['partitions'])
-    check('peak_queue_depth: партиция с командами имеет пик ≥ 1, ни один не выше ёмкости', peaks_ok,
-          [(p['index'], p['queue_depth'], p['peak_queue_depth'], p['enqueued_total']) for p in admin['partitions']])
+    # Пик глубины — в массиве queues (секция «Очередь игр» админ-панели), не в partitions.
+    by_index = {p['index']: p for p in admin['partitions']}
+    peaks_ok = len(admin['queues']) == 3 and all(
+        q['peak_queue_depth'] >= (1 if by_index[q['index']]['enqueued_total'] > 0 else 0)
+        and q['peak_queue_depth'] <= q['queue_capacity'] and q['worker_state'] == 'running' for q in admin['queues'])
+    check('peak_queue_depth в queues: партиция с командами имеет пик ≥ 1, ни один не выше ёмкости', peaks_ok,
+          [(q['index'], q['queue_depth'], q['peak_queue_depth'], by_index[q['index']]['enqueued_total']) for q in admin['queues']])
 
     code, raw = call('POST', '/admin/games/smoke-spawn/migrate', {'partition': target})
     check('повтор на того же воркера → 200 unchanged', code == 200 and json.loads(raw)['status'] == 'unchanged', (code, raw[:100]))
     code, raw = call('POST', '/admin/games/smoke-spawn/migrate', {'partition': 9})
     check('партиция вне диапазона → 400', code == 400, code)
 
-    # GET / отдаёт 404 и в исходной, и в новой сборке (UseDefaultFiles не срабатывает) —
-    # предсуществующее поведение, поэтому только печатаем, не считаем провалом.
-    print(f'INFO GET / -> {call("GET", "/")[0]} (открывать нужно /index.html)')
+    # «На арену» открывает "/": арена отдаётся и по нему.
+    code, raw = call('GET', '/')
+    check('/ отдаёт арену', code == 200 and len(raw) > 1000, code)
     for page in ('/index.html', '/admin.html'):
         code, raw = call('GET', page)
         check(f'{page} отдаётся', code == 200 and len(raw) > 1000, code)

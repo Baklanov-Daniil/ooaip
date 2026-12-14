@@ -160,4 +160,41 @@ public sealed class InMemoryGameRegistry : IGameRegistry
 
         return _games.TryAdd(gameKey.Hash, session);
     }
+
+    /// <inheritdoc />
+    public bool TryRegisterRestoredGame(string gameId, GameSessionSpec spec, RestoredGameState state)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ArgumentNullException.ThrowIfNull(state);
+
+        if (!string.Equals(gameId, spec.GameId, StringComparison.Ordinal))
+            throw new ArgumentException("Spec and game id must name the same game.", nameof(spec));
+
+        // Same guards as for a created game: reserved key-shaped names and duplicate keys.
+        if (EntityKey.IsKeyText(gameId) || spec.Participants.Any(EntityKey.IsKeyText))
+            throw new ArgumentException("Game id and participant names must not look like keys.", nameof(gameId));
+
+        var gameKey = EntityKey.ForGame(gameId);
+        if (_games.ContainsKey(gameKey.Hash))
+            return false;
+
+        GameSession session;
+        try
+        {
+            session = new GameSession(spec, state);
+        }
+        catch (ArgumentException ex)
+        {
+            // A dump that names a spawn point outside the arena, for example.
+            throw new ArgumentException(ex.Message, nameof(spec), ex);
+        }
+
+        _routingTable?.TryRegister(gameId, out _, out _);
+
+        return _games.TryAdd(gameKey.Hash, session);
+    }
+
+    /// <summary>Every live session, ordered by game id: what an administrator dump serializes.</summary>
+    public IReadOnlyList<GameSession> Sessions =>
+        _games.Values.OrderBy(session => session.GameId, StringComparer.Ordinal).ToArray();
 }

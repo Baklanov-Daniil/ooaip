@@ -42,17 +42,17 @@ public sealed class GameSession
     private int _migrationState;               // 0 = Active, 1 = Migrating
     private volatile GameMigrationTarget? _migrationTarget;
 
-    public GameSession(GameSessionSpec spec)
+    public GameSession(GameSessionSpec spec, RestoredGameState? restored = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentException.ThrowIfNullOrWhiteSpace(spec.GameId);
 
+        // Participants are registered by key: hash → username. Each hash is computed once here
+        // and every later membership check is a lookup in this table by hash.
         _participantOrder = spec.Participants.Distinct(StringComparer.Ordinal).ToList();
         if (_participantOrder.Count == 0)
             throw new ArgumentException("Game must have at least one participant.", nameof(spec));
 
-        // Participants are registered by key: hash → username. Each hash is computed once here
-        // and every later membership check is a lookup in this table by hash.
         _participants = new Dictionary<ulong, string>(_participantOrder.Count);
         _userKeys = new Dictionary<string, string>(_participantOrder.Count, StringComparer.Ordinal);
         foreach (var participant in _participantOrder)
@@ -90,11 +90,18 @@ public sealed class GameSession
             }
         }
 
-        _autoTickEnabled = spec.AutoTickEnabled ? 1 : 0;
-
-        if (spec.ArenaSpawn || HasCustomSpawn())
+        if (restored is not null)
         {
-            ApplyArenaSpawn(activate: spec.ArenaSpawn);
+            ApplyRestoredState(restored);
+        }
+        else
+        {
+            _autoTickEnabled = spec.AutoTickEnabled ? 1 : 0;
+
+            if (spec.ArenaSpawn || HasCustomSpawn())
+            {
+                ApplyArenaSpawn(activate: spec.ArenaSpawn);
+            }
         }
 
         _latestSnapshot = BuildSnapshot();
@@ -217,6 +224,149 @@ public sealed class GameSession
             Version++;
             PublishSnapshot();
         }
+    }
+
+    /// <summary>
+    /// The leader of the battle by ships: the participant with the most ships alive; on a tie the
+    /// one whose ships have more total HP left. Null when the participants are level (a draw) or
+    /// when there is a single participant. The caller must hold <see cref="ExecutionGate"/>.
+    /// </summary>
+    public string? DetermineLeader()
+    {
+        var ranked = _participantOrder
+            .Select(participant => (
+                Participant: participant,
+                Alive: _fleetShips[participant].Count(id => _ships[id].Hp > 0),
+                Health: _fleetShips[participant].Sum(id => _ships[id].MaxHp > 0 ? (double)_ships[id].Hp / _ships[id].MaxHp : 0)))
+            .OrderByDescending(x => x.Alive)
+            .ThenByDescending(x => x.Health)
+            .ToArray();
+
+        // A single participant has no rival, and level participants make a draw.
+        if (ranked.Length < 2 ||
+            (ranked[0].Alive == ranked[1].Alive && Math.Abs(ranked[0].Health - ranked[1].Health) < 1e-9))
+            return null;
+
+        return ranked[0].Participant;
+    }
+
+    /// <summary>
+    /// Finishes the game here and now (administrator's force-end). The caller must hold
+    /// <see cref="ExecutionGate"/>: a worker could be executing a command for this game.
+    /// </summary>
+    public void ForceEnd(string? winner, string reason)
+    {
+        Status = GameStatus.Finished;
+        WinnerUsername = winner;
+        Volatile.Write(ref _autoTickEnabled, 0);
+        RecordEvent(
+            "forced_end",
+            winner,
+            null,
+            0,
+            0,
+            winner is null
+                ? $"Game finished by administrator: draw. {reason}"
+                : $"Game finished by administrator: {winner} leads. {reason}");
+        Version++;
+        PublishSnapshot();
+    }
+
+    /// <summary>
+    /// Full state of the game for a dump: everything needed to bring the game back exactly as
+    /// it was (ships, projectiles, tick, version, the effective rules). The caller must hold
+    /// <see cref="ExecutionGate"/>, which freezes the game for the duration of the dump.
+    /// </summary>
+    public GameDumpRecord BuildDumpRecord() =>
+        new(
+            GameId,
+            _participantOrder.ToArray(),
+            _shipOrder.Select(id =>
+            {
+                var ship = _ships[id];
+                return new GameDumpShip(
+                    ship.ShipId,
+                    ship.Username,
+                    [ship.Position[0], ship.Position[1]],
+                    [ship.Velocity[0], ship.Velocity[1]],
+                    ship.CurrentAngle.ToString(),
+                    ship.IsActive,
+                    ship.Hp,
+                    ship.MaxHp,
+                    ship.Score,
+                    ship.FuelEnabled ? ship.Fuel : null,
+                    ship.FuelEnabled ? ship.MaxFuel : null,
+                    ship.LastFireTick);
+            }).ToArray(),
+            _projectiles.Select(p =>
+                new GameDumpProjectile(
+                    p.Id,
+                    p.OwnerUsername,
+                    [p.Position[0], p.Position[1]],
+                    [p.Velocity[0], p.Velocity[1]],
+                    p.RemainingTicks,
+                    p.Damage)).ToArray(),
+            Tick,
+            Version,
+            Status == GameStatus.InProgress ? "in_progress" : "finished",
+            WinnerUsername,
+            Volatile.Read(ref _autoTickEnabled) == 1,
+            new GameDumpRules(
+                _rules.TickIntervalMilliseconds,
+                _rules.ArenaHalfWidth,
+                _rules.ArenaHalfHeight,
+                _rules.ShipCollisionDamage,
+                new GameDumpProjectileRules(_rules.Projectile.Speed, _rules.Projectile.Damage, _rules.Projectile.TtlTicks),
+                _rules.FuelEnabled,
+                _shipOrder.ToDictionary(
+                    id => id,
+                    id => ToDumpRules(_rules.ForShip(id)),
+                    StringComparer.Ordinal)));
+
+    /// <summary>The effective rules of one ship in the wire form of the dump.</summary>
+    private static GameDumpShipRules ToDumpRules(EffectiveShipRules ship) =>
+        new(
+            ship.InitialHp,
+            ship.FireCooldownTicks,
+            ship.InitialFuel,
+            ship.BurnPerMove,
+            ship.SpawnX,
+            ship.SpawnY,
+            ship.SpawnAngleSteps);
+
+    /// <summary>
+    /// Brings a freshly built session into a dumped state. Ships must cover exactly the
+    /// session's fleet layout; projectiles are recreated with their ids.
+    /// </summary>
+    private void ApplyRestoredState(RestoredGameState state)
+    {
+        foreach (var shipState in state.Ships)
+        {
+            _ships[shipState.ShipId].Restore(shipState);
+        }
+
+        _projectiles.Clear();
+        foreach (var projectile in state.Projectiles)
+        {
+            _projectiles.Add(new Projectile(
+                projectile.Id,
+                projectile.Owner,
+                new Vector(projectile.X, projectile.Y),
+                new Vector(projectile.VelocityX, projectile.VelocityY),
+                projectile.RemainingTicks,
+                projectile.Damage));
+        }
+
+        _projectileCounter = _projectiles
+            .Select(p => int.TryParse(p.Id.AsSpan("p-".Length), out var n) ? n : 0)
+            .DefaultIfEmpty(0)
+            .Max();
+        Tick = Math.Max(0, state.Tick);
+        Version = Math.Max(0, state.Version);
+        Status = state.Finished ? GameStatus.Finished : GameStatus.InProgress;
+        WinnerUsername = state.Winner;
+        Volatile.Write(ref _autoTickEnabled, !state.Finished && state.AutoTick ? 1 : 0);
+        RecordEvent("restored", null, null, 0, 0, $"Game restored from a dump at tick {Tick}.");
     }
 
     /// <summary>Default ship of a participant (ship with ShipId == username).</summary>

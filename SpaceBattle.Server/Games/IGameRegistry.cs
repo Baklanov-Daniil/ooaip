@@ -21,4 +21,10 @@ public interface IGameRegistry :
         GameRules? rules = null,
         IReadOnlyDictionary<string, int>? fleet = null,
         int? fleetSize = null);
+
+    /// <summary>
+    /// Registers a game brought back from an administrator dump: the session is built from the
+    /// spec and then put into the dumped state. False when a game with this id already exists.
+    /// </summary>
+    bool TryRegisterRestoredGame(string gameId, GameSessionSpec spec, RestoredGameState state);
 }
