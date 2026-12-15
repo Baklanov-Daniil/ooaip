@@ -23,6 +23,9 @@ public sealed record AdminPartitionState(
 
     public const string RunningState = "running";
     public const string StoppedState = "stopped";
+
+    /// <summary>Wire name of the worker loop state ("running"/"stopped") from the stop flag.</summary>
+    public static string StateOf(bool stopped) => stopped ? StoppedState : RunningState;
 }
 
 /// <summary>

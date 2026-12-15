@@ -43,7 +43,7 @@ public sealed class InMemoryGameRegistry : IGameRegistry
     public bool IsMigrating(string gameId) =>
         TryResolveGame(gameId, out var session) && session.IsMigrating;
 
-    public bool TryResolveGame(string gameIdOrKey, [NotNullWhen(true)] out GameSession? session)
+    public bool TryResolveGame(string? gameIdOrKey, [NotNullWhen(true)] out GameSession? session)
     {
         if (string.IsNullOrEmpty(gameIdOrKey))
         {

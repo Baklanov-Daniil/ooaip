@@ -23,7 +23,7 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
         command = null;
         error = null;
 
-        if (!ship.IsAlive || session.Status != GameStatus.InProgress)
+        if (!this.ShipCanAcceptIntents(session, ship))
         {
             error = "Ship is destroyed or match has already finished.";
             return false;

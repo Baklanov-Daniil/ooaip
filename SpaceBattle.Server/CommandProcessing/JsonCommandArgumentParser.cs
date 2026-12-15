@@ -5,9 +5,16 @@ namespace SpaceBattle.Server.CommandProcessing;
 
 public sealed class JsonCommandArgumentParser : ICommandArgumentParser
 {
-    public bool TryParseOptionalVelocity(JsonElement args, out Vector? velocity, out string? error)
+    public bool TryParseOptionalVelocity(JsonElement args, out Vector? velocity, out string? error) =>
+        TryParseOptionalVector(args, "velocity", out velocity, out error);
+
+    public bool TryParseOptionalDirection(JsonElement args, out Vector? direction, out string? error) =>
+        TryParseOptionalVector(args, "direction", out direction, out error);
+
+    /// <summary>Common shape of velocity/direction: a named [dx, dy] array or bare dx/dy.</summary>
+    private static bool TryParseOptionalVector(JsonElement args, string name, out Vector? vector, out string? error)
     {
-        velocity = null;
+        vector = null;
         error = null;
 
         if (args.ValueKind != JsonValueKind.Object)
@@ -16,31 +23,10 @@ public sealed class JsonCommandArgumentParser : ICommandArgumentParser
             return false;
         }
 
-        if (args.TryGetProperty("velocity", out var velocityElement))
-        {
-            return TryParseInt2Array(velocityElement, "velocity", out velocity, out error);
-        }
+        if (args.TryGetProperty(name, out var vectorElement))
+            return TryParseInt2Array(vectorElement, name, out vector, out error);
 
-        return TryParseDxDy(args, out velocity, out error);
-    }
-
-    public bool TryParseOptionalDirection(JsonElement args, out Vector? direction, out string? error)
-    {
-        direction = null;
-        error = null;
-
-        if (args.ValueKind != JsonValueKind.Object)
-        {
-            error = "Command args must be a JSON object.";
-            return false;
-        }
-
-        if (args.TryGetProperty("direction", out var dirElement))
-        {
-            return TryParseInt2Array(dirElement, "direction", out direction, out error);
-        }
-
-        return TryParseDxDy(args, out direction, out error);
+        return TryParseDxDy(args, out vector, out error);
     }
 
     public bool TryParseOptionalAngleSpeed(JsonElement args, out Angle? angleSpeed, out string? error)

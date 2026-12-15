@@ -108,38 +108,40 @@ public sealed class CommandEndpointMiddleware(
                 return;
 
             case QueueEnqueueOutcome.QueueFull:
-                statusWriter.Remove(commandId);
-                logger.LogWarning(
+                await RejectAsync(
+                    context,
+                    commandId,
+                    LogLevel.Warning,
                     "Rejected command {CommandId} (game={GameId}, type={CommandType}): partition {Partition} queue is full",
+                    "Command queue is full",
                     commandId,
                     envelope.GameId,
                     envelope.Command.Type,
                     partition);
-                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Command queue is full", retryAfterSeconds: 1);
                 return;
 
             case QueueEnqueueOutcome.ShuttingDown:
-                statusWriter.Remove(commandId);
-                logger.LogWarning(
+                await RejectAsync(
+                    context,
+                    commandId,
+                    LogLevel.Warning,
                     "Rejected command {CommandId} (game={GameId}): server is shutting down",
+                    "Server is shutting down",
                     commandId,
                     envelope.GameId);
-                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
                 return;
 
             case QueueEnqueueOutcome.PartitionStopped:
-                statusWriter.Remove(commandId);
-                logger.LogWarning(
+                await RejectAsync(
+                    context,
+                    commandId,
+                    LogLevel.Warning,
                     "Rejected command {CommandId} (game={GameId}, type={CommandType}): worker {Partition} is stopped",
+                    $"Worker #{partition} is stopped",
                     commandId,
                     envelope.GameId,
                     envelope.Command.Type,
                     partition);
-                await WriteErrorAsync(
-                    context,
-                    StatusCodes.Status503ServiceUnavailable,
-                    $"Worker #{partition} is stopped",
-                    retryAfterSeconds: 1);
                 return;
 
             case QueueEnqueueOutcome.ClientCancelled:
@@ -150,5 +152,22 @@ public sealed class CommandEndpointMiddleware(
                     envelope.GameId);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Common rejection of an outcome the client may retry later: drop the status record, log
+    /// the structured reason and answer 503 with Retry-After.
+    /// </summary>
+    private async Task RejectAsync(
+        HttpContext context,
+        string commandId,
+        LogLevel level,
+        string reasonTemplate,
+        string clientMessage,
+        params object?[] args)
+    {
+        statusWriter.Remove(commandId);
+        logger.Log(level, reasonTemplate, args);
+        await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, clientMessage, retryAfterSeconds: 1);
     }
 }

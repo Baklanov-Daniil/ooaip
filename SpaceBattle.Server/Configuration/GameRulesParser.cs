@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 
@@ -11,7 +12,7 @@ namespace SpaceBattle.Server.Configuration;
 /// </summary>
 public static class GameRulesParser
 {
-    public static bool TryParse(string rulesText, out GameRules? rules, out string? error)
+    public static bool TryParse(string rulesText, [NotNullWhen(true)] out GameRules? rules, [NotNullWhen(false)] out string? error)
     {
         rules = null;
         error = null;
@@ -24,7 +25,12 @@ public static class GameRulesParser
 
         using var document = TryParseJson(rulesText, out error);
         if (document is null)
+        {
+            // TryParseJson sets the error on every failure path; the assert keeps the compiler's
+            // "error is not null when false" contract honest without changing behaviour.
+            error ??= "Rules file is not valid JSON.";
             return false;
+        }
 
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
@@ -187,7 +193,7 @@ public static class GameRulesParser
         return true;
     }
 
-    private static JsonDocument? TryParseJson(string text, out string? error)
+    private static JsonDocument? TryParseJson(string text, [NotNullWhen(false)] out string? error)
     {
         try
         {

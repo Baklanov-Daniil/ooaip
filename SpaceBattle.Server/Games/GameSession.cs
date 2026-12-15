@@ -126,7 +126,6 @@ public sealed class GameSession
     public IReadOnlyList<string> Participants => _participantOrder;
     public long Version { get; private set; }
     public long Tick { get; private set; }
-    public long LastProcessedSequence { get; private set; }
     public GameStatus Status { get; private set; } = GameStatus.InProgress;
     public string? WinnerUsername { get; private set; }
     public EffectiveGameRules Rules => _rules;
@@ -413,7 +412,6 @@ public sealed class GameSession
     public void AdvanceVersion(long sequence)
     {
         Version++;
-        LastProcessedSequence = sequence;
         PublishSnapshot();
     }
 
@@ -476,7 +474,7 @@ public sealed class GameSession
                 continue;
 
             var cooldown = _rules.ForShip(shipId).FireCooldownTicks;
-            if (cooldown > 0 && Tick > 0 && Tick - ship.LastFireTick < cooldown)
+            if (cooldown > 0 && Tick - ship.LastFireTick < cooldown)
             {
                 ship.PendingFireVelocity = null;
                 RecordEvent(

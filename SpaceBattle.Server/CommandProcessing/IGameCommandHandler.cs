@@ -19,3 +19,18 @@ public interface IGameCommandHandler
         out SpaceBattle.Lib.ICommand? command,
         out string? error);
 }
+
+public static class GameCommandHandlerGuards
+{
+    /// <summary>
+    /// Shared admission check of every intent-logging handler: a destroyed ship or a finished
+    /// match accepts no new intents. Returns false with a uniform error message.
+    /// </summary>
+    public static bool ShipCanAcceptIntents(this IGameCommandHandler _, GameSession session, PlayerShip ship)
+    {
+        if (!ship.IsAlive || session.Status != GameStatus.InProgress)
+            return false;
+
+        return true;
+    }
+}

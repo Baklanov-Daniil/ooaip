@@ -97,7 +97,7 @@ public readonly record struct EntityKey
     }
 
     /// <summary>True when <paramref name="name"/> already has the reserved key form.</summary>
-    public static bool IsKeyText(string name) => TryParse(name, out _);
+    public static bool IsKeyText(string? name) => TryParse(name, out _);
 
     private static int HexValue(char ch) => ch switch
     {

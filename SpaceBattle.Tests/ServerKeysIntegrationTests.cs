@@ -169,11 +169,11 @@ public sealed class ServerKeysIntegrationTests
         });
         Assert.Equal(HttpStatusCode.Forbidden, wrongKind.StatusCode);
 
-        // A user key is not a game.
+        // A user key is not a game: the key of player1 misses the game table by kind.
         var userAsGame = await client.PostAsJsonAsync("/command", new
         {
             username = "player1",
-            game_id = snapshot.UserKeys["player1"],
+            game_id = snapshot.UserKeys!["player1"],
             command = new { type = "NoOp", args = new { } }
         });
         Assert.Equal(HttpStatusCode.NotFound, userAsGame.StatusCode);

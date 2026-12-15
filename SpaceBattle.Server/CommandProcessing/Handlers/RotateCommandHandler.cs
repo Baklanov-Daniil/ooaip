@@ -19,7 +19,7 @@ public sealed class RotateCommandHandler(ICommandArgumentParser argumentParser) 
         out SpaceBattle.Lib.ICommand? command,
         out string? error)
     {
-        if (!ship.IsAlive || session.Status != GameStatus.InProgress)
+        if (!this.ShipCanAcceptIntents(session, ship))
         {
             command = null;
             error = "Ship is destroyed or match has already finished.";

@@ -2,7 +2,8 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace SpaceBattle.Server.Games;
 
-public interface IGameAccessValidator
+/// <summary>Session lookup plus the admission checks a command or admin request must pass.</summary>
+public interface IGameAccessValidator : IGameSessionReader
 {
     bool Exists(string gameId);
     bool IsParticipant(string gameId, string username);
@@ -11,5 +12,5 @@ public interface IGameAccessValidator
     bool IsMigrating(string gameId);
 
     /// <summary>Finds a session by game name or by game key ("g.…"); the key is matched by hash.</summary>
-    bool TryResolveGame(string gameIdOrKey, [NotNullWhen(true)] out GameSession? session);
+    bool TryResolveGame(string? gameIdOrKey, [NotNullWhen(true)] out GameSession? session);
 }

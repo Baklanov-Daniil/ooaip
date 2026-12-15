@@ -571,13 +571,13 @@ public sealed class MigrateGameSystemCommandHandlerTests
 
         public int PartitionOf(in EntityKey key) => 0;
 
-        public bool TryGet(string gameIdOrKey, out GameRoute? route)
+        public bool TryGet(string gameIdOrKey, [NotNullWhen(true)] out GameRoute? route)
         {
             route = null;
             return false;
         }
 
-        public bool TryRegister(string gameId, [NotNullWhen(false)] out GameRoute? route, [NotNullWhen(true)] out string? error)
+        public bool TryRegister(string gameId, [NotNullWhen(true)] out GameRoute? route, [NotNullWhen(false)] out string? error)
         {
             route = null;
             error = "not supported";
@@ -656,7 +656,7 @@ public sealed class SystemCommandDispatcherTests
         var dispatched = await fixture.Dispatch("SetAutoTick", new { enabled = true });
 
         Assert.Equal(QueueEnqueueOutcome.Enqueued, dispatched.Outcome);
-        fixture.Queue.GetPartitionReader(dispatched.RoutingHash!.Value).TryRead(out var queued);
+        Assert.True(fixture.Queue.GetPartitionReader(dispatched.RoutingHash!.Value).TryRead(out var queued));
         Assert.True(queued.Envelope.Command.Args.GetProperty("enabled").GetBoolean());
     }
 
@@ -743,9 +743,10 @@ public sealed class SpawnRulesTests
     [Fact]
     public void SpawnAndAngleAreParsed()
     {
-        Assert.True(GameRulesParser.TryParse(RulesWithSpawn, out var rules, out var error));
+        Assert.True(GameRulesParser.TryParse(RulesWithSpawn, out var parsedRules, out var error));
         Assert.Null(error);
-        Assert.NotNull(rules);
+        var rules = parsedRules ?? throw new InvalidOperationException("Rules must parse.");
+#pragma warning disable CS8602 // Assert.True guarantees the TryParse contract; the compiler cannot track it through the assert.
 
         var player1 = rules.Objects["player1"];
         Assert.Equal(50, player1.InitialHp);
@@ -763,13 +764,17 @@ public sealed class SpawnRulesTests
         Assert.Equal(40, player2.Fuel);
         Assert.Null(player2.SpawnX);
         Assert.Equal(3, player2.SpawnAngleSteps);
+#pragma warning restore CS8602
     }
 
     [Fact]
     public void AngleToleratesSpacesAroundTheSlash()
     {
-        Assert.True(GameRulesParser.TryParse("""{"objects":{"p1":{"angle":" 4 / 8 "}}}""", out var rules, out _));
-        Assert.Equal(4, rules!.Objects["p1"].SpawnAngleSteps);
+        Assert.True(GameRulesParser.TryParse("""{"objects":{"p1":{"angle":" 4 / 8 "}}}""", out var parsed, out _));
+        var rules = parsed ?? throw new InvalidOperationException("Rules must parse.");
+#pragma warning disable CS8602
+        Assert.Equal(4, rules.Objects["p1"].SpawnAngleSteps);
+#pragma warning restore CS8602
     }
 
     [Theory]

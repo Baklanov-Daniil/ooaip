@@ -440,6 +440,25 @@ force-end, остановка воркера с отказами, миграци
 выходит, не дожидаясь отмены. TRX полного прогона: 812 КБ против 187 МБ, длительность
 прогона упала с ~3 минут до 16 секунд. `ScriptedConsumer` в тестах делегирует новое свойство.
 
+**Рефакторинг и чистые сборки (по результатам аудита).** (1) Сборка стала без-warning’вой
+(было 10, все в тестах/контрактах): заглушка `ThrowingRoutingTable` повторила
+`NotNullWhen`-аннотации `IRoutingTable`, `GameRulesParser.TryParse` получил
+`NotNullWhen`-контракты, `EntityKey.IsKeyText` и `IGameAccessValidator.TryResolveGame`
+легитимно принимают `null` (поведение не менялось — null уже обрабатывался), в тестах
+заведены `!`-операторы там, где компилятор не видит Assert.NotNull. (2) Аудит субагентом
+нашёл мёртвый `Contracts/QueueDiagnostics.cs` (0 ссылок; живой путь —
+`Queues/ICommandQueueDiagnostics`) — удалён; write-only `GameSession.LastProcessedSequence`
+удалён; мёртвый конъюнкт `Tick > 0` в проверке cooldown убран (Tick++ ему предшествует);
+`SystemCommandTypes` дополнен константами Tick/ResetArena/SetAutoTick, строковые литералы
+в Program.cs и GameTickService заменены на них. (3) Дубли схлопнуты: guard «корабль
+уничтожен/матч окончен» — в общий `ShipCanAcceptIntents`; `TryParseOptionalVelocity/
+Direction` — в общий `TryParseOptionalVector`; четыре однотипных 503-блока middleware —
+в `RejectAsync`; тернаре worker-state — в `AdminPartitionState.StateOf`; три цикла
+«игры → партиция» — в `PartitionOfGame` (IGameAccessValidator теперь наследует
+IGameSessionReader); `/games` — в `GetAllSnapshots`. Видимость сужена:
+`PlayerShip.ApplyRules`, `GamePersistence.IdleTimeout/AreWorkersIdle` — private.
+Верификация после всего: 0 warnings, 423/423, smoke 38/38 и 16/16.
+
 Итог прогона: **423/423 тестов**, mixed-метрика CI — **92.78%** (Server 91.08%, Lib 97.94%,
 строки 94.97%, ветки 87.36%) при пороге 90%. Относительно раздела 6 (93.59%) метрика чуть
 ниже: добавились ветки, которые в тесте не получить, — переиспользование объектов `async`-методов

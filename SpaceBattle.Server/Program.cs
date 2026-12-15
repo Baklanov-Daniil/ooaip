@@ -129,12 +129,7 @@ app.MapGet("/commands/{commandId}", (string commandId, ICommandStatusReader stat
 
 app.MapGet("/games", (IGameStateReader stateReader) =>
 {
-    var snapshots = stateReader.GetGameIds()
-        .Select(id => stateReader.TryGetSnapshot(id, out var snap) ? snap : null)
-        .Where(snap => snap is not null)
-        .ToArray();
-
-    return Results.Ok(new { games = snapshots });
+    return Results.Ok(new { games = stateReader.GetAllSnapshots() });
 });
 
 app.MapGet("/games/{gameId}", (string gameId, IGameStateReader stateReader) =>
@@ -243,7 +238,7 @@ app.MapGet("/admin/state", (
             w?.BusyMilliseconds ?? 0,
             w?.Utilization ?? 0,
             w?.LastProcessedAt,
-            q.Stopped ? AdminPartitionState.StoppedState : AdminPartitionState.RunningState);
+            AdminPartitionState.StateOf(q.Stopped));
     }).ToArray();
 
     var games = stateReader.GetGameIds()
@@ -298,12 +293,9 @@ static IReadOnlyList<AdminQueueState> BuildQueueStates(
     var gamesPerPartition = new int[queueStats.Count];
     foreach (var gameId in stateReader.GetGameIds())
     {
-        if (sessionReader.TryGetGame(gameId, out var session))
-        {
-            var partition = routingTable.PartitionOf(session.GameKey);
-            if (partition >= 0 && partition < gamesPerPartition.Length)
-                gamesPerPartition[partition]++;
-        }
+        var partition = sessionReader.PartitionOfGame(gameId, routingTable);
+        if (partition >= 0 && partition < gamesPerPartition.Length)
+            gamesPerPartition[partition]++;
     }
 
     return queueStats.Select(q =>
@@ -314,7 +306,7 @@ static IReadOnlyList<AdminQueueState> BuildQueueStates(
             q.Capacity,
             q.Capacity > 0 ? (double)q.Depth / q.Capacity : 0,
             partitions[q.Index].Utilization,
-            q.Stopped ? AdminPartitionState.StoppedState : AdminPartitionState.RunningState)
+            AdminPartitionState.StateOf(q.Stopped))
         {
             Games = gamesPerPartition[q.Index]
         })
@@ -645,7 +637,7 @@ app.MapPost("/games/{gameId}/reset", async (
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
     var autoTick = request?.AutoTick ?? true;
-    var dispatched = await dispatcher.DispatchAsync(gameId, "ResetArena", new { auto_tick = autoTick }, ct);
+    var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.ResetArena, new { auto_tick = autoTick }, ct);
     return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
@@ -659,7 +651,7 @@ app.MapPost("/games/{gameId}/simulation/start", async (
     if (!access.Exists(gameId))
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
-    var dispatched = await dispatcher.DispatchAsync(gameId, "SetAutoTick", new { enabled = true }, ct);
+    var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.SetAutoTick, new { enabled = true }, ct);
     return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
@@ -673,7 +665,7 @@ app.MapPost("/games/{gameId}/simulation/stop", async (
     if (!access.Exists(gameId))
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
-    var dispatched = await dispatcher.DispatchAsync(gameId, "SetAutoTick", new { enabled = false }, ct);
+    var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.SetAutoTick, new { enabled = false }, ct);
     return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
@@ -687,7 +679,7 @@ app.MapPost("/games/{gameId}/tick", async (
     if (!access.Exists(gameId))
         return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
 
-    var dispatched = await dispatcher.DispatchAsync(gameId, "Tick", args: null, ct);
+    var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.Tick, args: null, ct);
     return ToSystemCommandResult(dispatched, gameId, routingTable);
 });
 
@@ -747,11 +739,8 @@ static IReadOnlyList<string> FindGamesOnPartition(
     var owned = new List<string>();
     foreach (var gameId in stateReader.GetGameIds())
     {
-        if (access.TryResolveGame(gameId, out var session) &&
-            routingTable.PartitionOf(session.GameKey) == partition)
-        {
+        if (access.PartitionOfGame(gameId, routingTable) == partition)
             owned.Add(gameId);
-        }
     }
 
     return owned;
