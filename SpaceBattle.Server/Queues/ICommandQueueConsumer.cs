@@ -25,6 +25,9 @@ public interface ICommandQueueConsumer
     /// <summary>Completes every partition: the server is shutting down.</summary>
     void Complete();
 
+    /// <summary>False once <see cref="Complete"/> ran: the host is shutting down.</summary>
+    bool IsAccepting { get; }
+
     IReadOnlyList<QueuedCommand> DrainRemaining();
 
     /// <summary>True while the partition is stopped by an administrator (as opposed to shutting down).</summary>

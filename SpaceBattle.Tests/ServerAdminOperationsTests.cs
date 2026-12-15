@@ -780,6 +780,8 @@ public sealed class ServerAdminOperationsTests
 
         public void Complete() => inner.Complete();
 
+        public bool IsAccepting => inner.IsAccepting;
+
         public IReadOnlyList<QueuedCommand> DrainRemaining() => inner.DrainRemaining();
 
         public bool IsPartitionStopped(int partition) => inner.IsPartitionStopped(partition);

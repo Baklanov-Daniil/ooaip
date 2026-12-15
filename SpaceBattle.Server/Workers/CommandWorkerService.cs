@@ -105,6 +105,18 @@ public sealed class CommandWorkerService(
                 if (stoppingToken.IsCancellationRequested)
                     return;
 
+                // A completed channel here means an administrator stopped the partition. The
+                // whole queue being completed as well, though, is the host shutting down: the
+                // restart signal may already be set (the partition was stopped and started
+                // earlier), and waiting on it would spin the loop hot while StopAsync drains.
+                if (!queue.IsAccepting)
+                {
+                    logger.LogInformation(
+                        "Partition worker {Partition} finished; the server is shutting down",
+                        partition);
+                    return;
+                }
+
                 logger.LogInformation(
                     "Partition worker {Partition} stopped by administrator after {Processed} command(s); waiting for a restart",
                     partition,
