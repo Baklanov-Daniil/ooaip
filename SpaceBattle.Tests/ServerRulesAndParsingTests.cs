@@ -278,7 +278,7 @@ public sealed class ServerRulesAndParsingTests
         var ok = new JsonCommandArgumentParser().TryParseOptionalAngleSpeed(Args("""{ "delta": 2 }"""), out var angleSpeed, out var error);
 
         Assert.True(ok, error);
-        Assert.Equal("2 / 8", angleSpeed!.ToString());
+        Assert.Equal("1 / 4", angleSpeed!.ToString()); // 2/8 нормализовано GCD
     }
 
     [Fact]

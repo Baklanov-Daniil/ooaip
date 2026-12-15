@@ -13,6 +13,31 @@ public class AngleTests
     }
 
     [Fact]
+    public void FractionIsNormalizedOnConstruction()
+    {
+        // Нормализация при записи: 2/4 -> 1/2, неупрощённые дроби не хранятся.
+        var a = new Angle(2, 4);
+        Assert.Equal(1, a.Numerator);
+        Assert.Equal(2, a.Denominator);
+        Assert.Equal(new Angle(1, 2), a);
+    }
+
+    [Fact]
+    public void ZeroAngleNormalizesToZeroOverOne()
+    {
+        var a = new Angle(0, 8);
+        Assert.Equal(0, a.Numerator);
+        Assert.Equal(1, a.Denominator);
+    }
+
+    [Fact]
+    public void ToRadiansMatchesTheFraction()
+    {
+        var a = new Angle(1, 2);
+        Assert.Equal(Math.PI, a.ToRadians(), 12);
+    }
+
+    [Fact]
     public void AnglesAreEqualReturnTrue()
     {
         var a1 = new Angle(15, 8);

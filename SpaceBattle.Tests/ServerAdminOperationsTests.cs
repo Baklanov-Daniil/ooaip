@@ -709,21 +709,24 @@ public sealed class ServerAdminOperationsTests
         Assert.DoesNotContain("location.href", html);
 
         // 1.2: the worker table has controls and no "Пик очереди" column any more.
-        var workersTable = html[html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal)..html.IndexOf("Очередь игр", StringComparison.Ordinal)];
+        var workersTable = html[html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal)..html.IndexOf("Состояние игр", StringComparison.Ordinal)];
         Assert.DoesNotContain("Пик очереди", workersTable);
         Assert.Contains("<th>Управление</th>", workersTable);
         Assert.Contains("stopWorker(${p.index})", html);
         Assert.Contains("startWorker(${p.index})", html);
         Assert.DoesNotContain("p.peak_queue_depth", html);
 
-        // 1.4: the queue section between the workers and the games.
+        // правки 15.12 §2.4: "Очередь игр" is now "Состояние игр" and still sits between the
+        // worker and game tables; its rows come from GET /admin/games/state.
         Assert.True(
             html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal) <
-            html.IndexOf("Очередь игр", StringComparison.Ordinal) &&
-            html.IndexOf("Очередь игр", StringComparison.Ordinal) < html.IndexOf("Игры по воркерам", StringComparison.Ordinal),
-            "«Очередь игр» must sit between the worker and game tables");
-        Assert.Contains("q.peak_queue_depth", html);
-        Assert.Contains("q.utilization", html);
+            html.IndexOf("Состояние игр", StringComparison.Ordinal) &&
+            html.IndexOf("Состояние игр", StringComparison.Ordinal) < html.IndexOf("Игры по воркерам", StringComparison.Ordinal),
+            "«Состояние игр» must sit between the worker and game tables");
+        Assert.Contains("/admin/games/state", html);
+        Assert.Contains("renderGameState", html);
+        Assert.DoesNotContain("q.peak_queue_depth", html);
+        Assert.Contains("p.utilization", html);
 
         // 1.5 / 1.3 / 2.3: migration select, force end and dump/restore.
         Assert.Contains("/admin/dump", html);
@@ -734,6 +737,13 @@ public sealed class ServerAdminOperationsTests
         Assert.Contains("<select class=\"migrate\"", html);
         Assert.Contains("/admin/workers/${partition}/stop", html);
         Assert.Contains("/admin/workers/${partition}/start", html);
+
+        // правки 15.12: кнопка шаблонной игры, остановка с переносом/паузой, без колонки топлива.
+        Assert.Contains("createDefaultGame()", html);
+        Assert.Contains("/admin/games/create-default", html);
+        Assert.Contains("stopWorkerWithGames(${p.index}, 'migrate')", html);
+        Assert.Contains("stopWorkerWithGames(${p.index}, 'pause')", html);
+        Assert.DoesNotContain("Топливо", html);
     }
 
     [Fact]

@@ -30,14 +30,15 @@ public sealed record FuelRules(bool Enabled, int Initial, int BurnPerMove);
 /// <summary>
 /// Per-object overrides (by ship id, e.g. "player1" or "player1-2") on top of the common ship
 /// rules: HP, fuel and the explicit spawn point (<see cref="SpawnX"/>/<see cref="SpawnY"/> are
-/// always set as a pair; <see cref="SpawnAngleSteps"/> is the heading in eighth turns, 0..7).
+/// always set as a pair; <see cref="SpawnAngle"/> is the start heading as an exact fraction
+/// a/b — a full turn is 1, e.g. "1/2" is half a turn — already reduced).
 /// </summary>
 public sealed record ShipObjectRules(
     int? InitialHp,
     int? Fuel,
     int? SpawnX = null,
     int? SpawnY = null,
-    int? SpawnAngleSteps = null);
+    (int Numerator, int Denominator)? SpawnAngle = null);
 
 /// <summary>
 /// Fully resolved rules for a single game after merging GameRules over the SimulationOptions
@@ -58,7 +59,7 @@ public sealed record EffectiveGameRules(
 
 /// <summary>
 /// Resolved per-ship rules: HP, weapon cooldown, (optionally) fuel parameters and (optionally)
-/// an explicit spawn point with heading in eighth turns.
+/// an explicit spawn point with the start heading as an exact fraction a/b (a full turn = 1).
 /// </summary>
 public sealed record EffectiveShipRules(
     int InitialHp,
@@ -67,7 +68,11 @@ public sealed record EffectiveShipRules(
     int BurnPerMove,
     int? SpawnX = null,
     int? SpawnY = null,
-    int? SpawnAngleSteps = null)
+    (int Numerator, int Denominator)? SpawnAngle = null)
 {
     public static EffectiveShipRules Default { get; } = new(100, 3, null, 1);
+
+    /// <summary>Start heading as an Angle (exact fraction); "0 / 8" (no heading) when unset.</summary>
+    public SpaceBattle.Lib.Angle SpawnAngleValue =>
+        SpawnAngle is { } a ? new(a.Numerator, a.Denominator) : new SpaceBattle.Lib.Angle(0, 8);
 }

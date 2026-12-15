@@ -100,7 +100,7 @@ public static class GameRulesAdapter
                     fuelRules?.BurnPerMove ?? 1,
                     overrides?.SpawnX,
                     overrides?.SpawnY,
-                    overrides?.SpawnAngleSteps);
+                    overrides?.SpawnAngle);
             }
         }
 

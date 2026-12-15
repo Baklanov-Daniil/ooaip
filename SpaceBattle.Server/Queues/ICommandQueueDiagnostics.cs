@@ -26,4 +26,11 @@ public interface ICommandQueueDiagnostics
     int CapacityPerWorker { get; }
 
     IReadOnlyList<PartitionQueueStats> GetPartitionStats();
+
+    /// <summary>
+    /// Depth of the command queue per game id: how many commands of that game are waiting in the
+    /// partition buffers right now. A game with stopped ticks accumulates them here. Cheap
+    /// snapshot: iterates the partitions' channel readers once.
+    /// </summary>
+    IReadOnlyDictionary<string, int> GetGameQueueDepths();
 }

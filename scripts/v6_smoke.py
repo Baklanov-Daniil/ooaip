@@ -222,11 +222,13 @@ try:
     code, raw, headers = call('GET', '/')
     check('«/» отдаёт арену', code == 200 and b'game=' in raw and len(raw) > 1000, (code, len(raw)))
     code, raw, _ = call('GET', '/admin.html')
-    check('админ-панель: секция «Очередь игр», колонка «Управление», нет location.href',
-          code == 200 and 'Очередь игр'.encode() in raw and '<th>Управление</th>'.encode() in raw and b'location.href' not in raw,
+    check('админ-панель: секция «Состояние игр», колонка «Управление», нет location.href',
+          code == 200 and 'Состояние игр'.encode() in raw and '<th>Управление</th>'.encode() in raw and b'location.href' not in raw,
           (code, len(raw)))
-    check('админ-панель: «Пик очереди» остался только в секции очередей',
-          'Пик очереди'.encode() in raw and 'Очередь игр'.encode() in raw)
+    check('админ-панель: колонка «Топливо» ушла, есть кнопки остановки с играми',
+          'Топливо'.encode() not in raw and b"stopWorkerWithGames(${p.index}, 'migrate')" in raw and b"stopWorkerWithGames(${p.index}, 'pause')" in raw)
+    check('админ-панель: кнопка шаблонной игры и опрос состояния игр',
+          b'createDefaultGame()' in raw and b'/admin/games/state' in raw and b'/admin/games/create-default' in raw)
 finally:
     proc.terminate()
     try:

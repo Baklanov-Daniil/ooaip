@@ -68,13 +68,51 @@ public sealed record GameDumpShipRules(
     [property: JsonPropertyName("burn_per_move")] int BurnPerMove,
     [property: JsonPropertyName("spawn_x")] int? SpawnX,
     [property: JsonPropertyName("spawn_y")] int? SpawnY,
-    [property: JsonPropertyName("spawn_angle_steps")] int? SpawnAngleSteps);
+    [property: JsonPropertyName("spawn_angle_num")] int? SpawnAngleNumerator,
+    [property: JsonPropertyName("spawn_angle_den")] int? SpawnAngleDenominator,
+    [property: JsonPropertyName("spawn_angle_steps")] int? LegacySpawnAngleSteps = null)
+{
+    /// <summary>
+    /// Start heading as an exact fraction (a full turn = 1). Dumps written before the fraction
+    /// refactor stored it as eighth-turn steps, so the legacy field still maps onto the fraction
+    /// ("steps" n becomes n/8) to keep old dumps restorable.
+    /// </summary>
+    public (int Numerator, int Denominator)? SpawnAngle =>
+        SpawnAngleNumerator is int num && SpawnAngleDenominator is int den && den > 0
+            ? (num, den)
+            : LegacySpawnAngleSteps is int steps
+                ? (steps, 8)
+                : null;
+}
 
 /// <summary>Body of POST /admin/workers/{partition}/stop: an explicit confirmation, optionally forced.</summary>
 public sealed record StopWorkerRequest(
     [property: JsonPropertyName("confirm")] bool Confirm,
-    [property: JsonPropertyName("force")] bool Force = false)
+    [property: JsonPropertyName("force")] bool Force = false,
+    [property: JsonPropertyName("game_action")] string? GameAction = null)
 {
     /// <summary>Body that stops a worker with a non-empty queue and cancels its commands.</summary>
     public const string ForceHint = "{\"confirm\": true, \"force\": true}";
+
+    /// <summary>Stop with live games: move each of them to the least loaded other worker.</summary>
+    public const string Migrate = "migrate";
+
+    /// <summary>Stop with live games: pause each of them (AutoTick off) and keep it in the registry.</summary>
+    public const string Pause = "pause";
 }
+
+/// <summary>Row of GET /admin/games/state: one live game with its tick, command queue depth and status.</summary>
+public sealed record AdminGameStateResponse(
+    [property: JsonPropertyName("games")] IReadOnlyList<AdminGameStateRow> Games);
+
+public sealed record AdminGameStateRow(
+    [property: JsonPropertyName("game_id")] string GameId,
+    [property: JsonPropertyName("current_tick")] long CurrentTick,
+    [property: JsonPropertyName("queue_depth")] int QueueDepth,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("auto_tick")] bool AutoTick = false);
+
+/// <summary>Result of POST /admin/games/create-default: the id of the freshly created default game.</summary>
+public sealed record CreateDefaultGameResponse(
+    [property: JsonPropertyName("game_id")] string GameId,
+    [property: JsonPropertyName("status_url")] string StatusUrl);

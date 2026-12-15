@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Server.Configuration;
@@ -23,6 +24,9 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
     private readonly long[] _rejectedTotals;
     private readonly long[] _peakDepths;
     private readonly long[] _depths;
+    // Per-game depth of the command queue, updated on the same tracks as the partition depth.
+    // Games of a stopped-tick session accumulate commands here — the admin "Состояние игр" table.
+    private readonly ConcurrentDictionary<string, int> _gameDepths = new(StringComparer.Ordinal);
     private readonly ChannelReader<QueuedCommand>[] _readers;
     private readonly int[] _stopped;
     private readonly TaskCompletionSource[] _restartSignals;
@@ -85,6 +89,13 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         return stats;
     }
 
+    public IReadOnlyDictionary<string, int> GetGameQueueDepths() =>
+        new Dictionary<string, int>(
+            from pair in _gameDepths
+            where pair.Value > 0
+            select KeyValuePair.Create(pair.Key, pair.Value),
+            StringComparer.Ordinal);
+
     // High-water mark of the queue depth since server start. The admin panel polls once a second
     // and a fast worker drains the queue between polls, so the current depth alone reads 0/1024.
     // The depth is this queue's own counter ("written, not yet taken out"), not Channel.Reader.Count:
@@ -92,13 +103,17 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
     // A reader counts a command as taken before it touches the channel, and a writer counts it only
     // after the write has succeeded: the order can never come out wrong, and an attempt that was
     // rejected (full buffer, timeout, shutdown) is not counted at all.
-    private void TrackEnqueued(int partition)
+    private void TrackEnqueued(int partition, string gameId)
     {
         Interlocked.Increment(ref _enqueuedTotals[partition]);
+        _gameDepths.AddOrUpdate(gameId, 1, static (_, depth) => depth + 1);
 
         // May read 0 when the worker is already taking this command: the queue still held it.
         TrackPeak(partition, Math.Max(Interlocked.Increment(ref _depths[partition]), 1));
     }
+
+    private void TrackGameDequeued(string gameId) =>
+        _gameDepths.AddOrUpdate(gameId, 0, static (_, depth) => depth - 1);
 
     /// <summary>Called by a reader right before it takes a command out.</summary>
     private void TrackDequeued(int partition) => Interlocked.Decrement(ref _depths[partition]);
@@ -158,6 +173,8 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         var left = new List<QueuedCommand>();
         while (_readers[partition].TryRead(out var command))
         {
+            // Drained through the tracking reader, so the partition depth is already in step;
+            // the per-game depths follow it, leaving no phantom entries behind the cancellation.
             left.Add(command);
         }
 
@@ -232,7 +249,7 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         var writer = _partitions[partition].Writer;
         if (writer.TryWrite(command))
         {
-            TrackEnqueued(partition);
+            TrackEnqueued(partition, command.Envelope.GameId);
             return EnqueueAttempt.Enqueued;
         }
 
@@ -255,7 +272,7 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         try
         {
             await writer.WriteAsync(command, waitCts.Token).ConfigureAwait(false);
-            TrackEnqueued(partition);
+            TrackEnqueued(partition, command.Envelope.GameId);
             return EnqueueAttempt.Enqueued;
         }
         catch (ChannelClosedException)
@@ -339,6 +356,8 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
 
             if (!taken)
                 owner.TrackTakeAbandoned(partition);
+            else if (command is not null)
+                owner.TrackGameDequeued(command.Envelope.GameId);
 
             return taken;
         }
@@ -348,7 +367,9 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
             owner.TrackDequeued(partition);
             try
             {
-                return await inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                var command = await inner.ReadAsync(cancellationToken).ConfigureAwait(false);
+                owner.TrackGameDequeued(command.Envelope.GameId);
+                return command;
             }
             catch
             {

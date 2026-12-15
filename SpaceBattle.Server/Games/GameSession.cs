@@ -331,7 +331,8 @@ public sealed class GameSession
             ship.BurnPerMove,
             ship.SpawnX,
             ship.SpawnY,
-            ship.SpawnAngleSteps);
+            ship.SpawnAngle?.Numerator,
+            ship.SpawnAngle?.Denominator);
 
     /// <summary>
     /// Brings a freshly built session into a dumped state. Ships must cover exactly the
@@ -852,7 +853,7 @@ public sealed class GameSession
                 {
                     ship.ResetForArena(
                         new Vector(customX, customY),
-                        new Angle(shipRules.SpawnAngleSteps ?? 0, 8),
+                        shipRules.SpawnAngleValue,
                         shipRules,
                         activate);
                     continue;

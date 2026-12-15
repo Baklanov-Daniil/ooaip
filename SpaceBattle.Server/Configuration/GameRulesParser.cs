@@ -172,7 +172,7 @@ public static class GameRulesParser
                     return false;
                 }
 
-                if (!TryGetOptionalAngleSteps(obj, out var angleSteps, out error))
+                if (!TryGetOptionalAngle(obj, out var angle, out error))
                 {
                     error = $"objects.{property.Name} {error}";
                     return false;
@@ -183,7 +183,7 @@ public static class GameRulesParser
                     objFuel,
                     spawn?.X,
                     spawn?.Y,
-                    angleSteps);
+                    angle);
             }
 
             objects = parsedObjects;
@@ -286,26 +286,28 @@ public static class GameRulesParser
     }
 
     /// <summary>
-    /// Optional start heading <c>angle</c>: "n/8", one of the eight compass directions
-    /// (0 = along +X, 2 = along +Y, 4 = along -X, 6 = along -Y).
+    /// Optional start heading <c>angle</c>: an exact fraction "a/b" (a full turn = 1, e.g. "1/2"
+    /// is half a turn; the eight compass directions are "0/8".."7/8"). Stored unreduced is fine:
+    /// the Angle itself normalizes through the GCD.
     /// </summary>
-    private static bool TryGetOptionalAngleSteps(JsonElement obj, out int? angleSteps, out string? error)
+    private static bool TryGetOptionalAngle(JsonElement obj, out (int Numerator, int Denominator)? angle, out string? error)
     {
-        angleSteps = null;
+        angle = null;
         error = null;
         if (!obj.TryGetProperty("angle", out var property))
             return true;
 
         if (property.ValueKind == JsonValueKind.String &&
-            property.GetString()!.Trim().Split('/', StringSplitOptions.TrimEntries) is [var numeratorText, "8"] &&
+            property.GetString()!.Trim().Split('/', StringSplitOptions.TrimEntries) is [var numeratorText, var denominatorText] &&
             int.TryParse(numeratorText, NumberStyles.None, CultureInfo.InvariantCulture, out var numerator) &&
-            numerator is >= 0 and <= 7)
+            int.TryParse(denominatorText, NumberStyles.None, CultureInfo.InvariantCulture, out var denominator) &&
+            numerator >= 0 && denominator > 0)
         {
-            angleSteps = numerator;
+            angle = (numerator, denominator);
             return true;
         }
 
-        error = $"'angle' must be one of \"0/8\", \"1/8\", ..., \"7/8\".";
+        error = $"'angle' must be a non-negative fraction \"a/b\" with a positive denominator b.";
         return false;
     }
 }

@@ -79,15 +79,9 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
 
     private static Vector VelocityFromAngle(Angle angle, int speed)
     {
-        var parts = angle.ToString().Split('/');
-        var rad = 0.0;
-        if (parts.Length == 2 &&
-            double.TryParse(parts[0].Trim(), out var num) &&
-            double.TryParse(parts[1].Trim(), out var den) &&
-            den != 0)
-        {
-            rad = num / den * Math.PI * 2.0;
-        }
+        // The angle is an exact fraction a/b (a full turn = 1); converting to radians is the
+        // only approximation and lives in one place, inside the angle itself.
+        var rad = angle.ToRadians();
 
         var vx = (int)Math.Round(Math.Cos(rad) * speed);
         var vy = (int)Math.Round(Math.Sin(rad) * speed);

@@ -391,7 +391,7 @@ public static class GameDumpReader
                     shipRules.BurnPerMove,
                     shipRules.SpawnX,
                     shipRules.SpawnY,
-                    shipRules.SpawnAngleSteps);
+                    shipRules.SpawnAngle);
             }
         }
 

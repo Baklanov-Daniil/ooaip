@@ -408,8 +408,8 @@ public sealed class GameDumpReaderTests
         var rules = new GameDumpRules(100, 100, 100, 5, new GameDumpProjectileRules(5, 1, 10), false,
             new Dictionary<string, GameDumpShipRules>
             {
-                ["player1"] = new GameDumpShipRules(60, 3, null, 1, 3, 4, 16),
-                ["player2"] = new GameDumpShipRules(25, 2, null, 1, null, null, null)
+                ["player1"] = new GameDumpShipRules(60, 3, null, 1, 3, 4, 16, 8),
+                ["player2"] = new GameDumpShipRules(25, 2, null, 1, null, null, null, null)
             });
         var record = MinimalRecord("rules") with { Rules = rules };
 
@@ -418,7 +418,7 @@ public sealed class GameDumpReaderTests
         Assert.Equal(3, spec.EffectiveRules.ForShip("player1").SpawnX);
         Assert.Equal(100, spec.EffectiveRules.ArenaHalfWidth);
 
-        var missingShip = record with { Rules = rules with { Ships = new Dictionary<string, GameDumpShipRules> { ["player1"] = new(60, 3, null, 1, null, null, null) } } };
+        var missingShip = record with { Rules = rules with { Ships = new Dictionary<string, GameDumpShipRules> { ["player1"] = new(60, 3, null, 1, null, null, null, null) } } };
         Assert.False(GameDumpReader.TryBuildPlan(missingShip, Defaults, out _, out _, out var missingError));
         Assert.Contains("player2", missingError);
 
@@ -428,8 +428,8 @@ public sealed class GameDumpReaderTests
             {
                 Ships = new Dictionary<string, GameDumpShipRules>
                 {
-                    ["player1"] = new GameDumpShipRules(60, 3, null, 1, 100, 4, 16),
-                    ["player2"] = new GameDumpShipRules(25, 2, null, 1, null, null, null)
+                    ["player1"] = new GameDumpShipRules(60, 3, null, 1, 100, 4, 16, 8),
+                    ["player2"] = new GameDumpShipRules(25, 2, null, 1, null, null, null, null)
                 }
             }
         };

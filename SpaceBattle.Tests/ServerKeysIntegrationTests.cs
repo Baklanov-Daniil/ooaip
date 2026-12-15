@@ -547,7 +547,9 @@ public sealed class ServerKeysIntegrationTests
 
         var second = snapshot.Ships.Single(s => s.ShipId == "player1-2");
         Assert.Equal(new[] { -10, -4 }, second.Position);
-        Assert.Equal("0/8", second.Angle.Replace(" ", string.Empty));
+        Assert.Equal("0/1", second.Angle.Replace(" ", string.Empty));
+        Assert.Equal(0, second.AngleNumerator);
+        Assert.Equal(1, second.AngleDenominator);
 
         // A ship without a spawn point is left where it was.
         Assert.Equal(new[] { 0, 0 }, snapshot.Ships.Single(s => s.ShipId == "player2").Position);
@@ -585,7 +587,7 @@ public sealed class ServerKeysIntegrationTests
     [InlineData("""{"objects":{"player1":{"spawn":[50,0]}}}""", "outside the arena")]
     [InlineData("""{"objects":{"player1":{"spawn":[0,-14]}}}""", "outside the arena")]
     [InlineData("""{"objects":{"player1":{"spawn":"10,0"}}}""", "'spawn' must be an array of two 32-bit integers")]
-    [InlineData("""{"objects":{"player1":{"angle":"9/8"}}}""", "'angle' must be one of")]
+    [InlineData("""{"objects":{"player1":{"angle":"9/x"}}}""", "'angle' must be a non-negative")]
     [InlineData("""{"objects":{"player1":{"spawn":[1,2],"heading":"n"}}}""", "Unknown property 'heading'")]
     public async Task InvalidSpawnRulesAreReportedAtGameCreation(string rules, string expectedError)
     {

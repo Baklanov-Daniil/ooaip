@@ -347,12 +347,12 @@ public sealed class GameSessionKeyTests
     {
         var (_, snapshot) = Register("spawn", arenaSpawn: false, new Dictionary<string, ShipObjectRules>
         {
-            ["player1"] = new(50, null, SpawnX: 10, SpawnY: -3, SpawnAngleSteps: 2)
+            ["player1"] = new(50, null, SpawnX: 10, SpawnY: -3, SpawnAngle: (2, 8))
         });
 
         var custom = snapshot!.Ships.Single(s => s.ShipId == "player1");
         Assert.Equal(new[] { 10, -3 }, custom.Position);
-        Assert.Equal("2/8", custom.Angle.Replace(" ", string.Empty));
+        Assert.Equal("1/4", custom.Angle.Replace(" ", string.Empty)); // 2/8 нормализовано GCD до 1/4
         Assert.False(custom.IsActive);
 
         // A ship without custom spawn stays where it was.
@@ -366,12 +366,12 @@ public sealed class GameSessionKeyTests
     {
         var (_, snapshot) = Register("arena-spawn", arenaSpawn: true, new Dictionary<string, ShipObjectRules>
         {
-            ["player1"] = new(null, null, -1, 1, 6)
+            ["player1"] = new(null, null, -1, 1, (6, 8))
         });
 
         var custom = snapshot!.Ships.Single(s => s.ShipId == "player1");
         Assert.Equal(new[] { -1, 1 }, custom.Position);
-        Assert.Equal("6/8", custom.Angle.Replace(" ", string.Empty));
+        Assert.Equal("3/4", custom.Angle.Replace(" ", string.Empty)); // 6/8 нормализовано GCD до 3/4
         Assert.True(custom.IsActive);
 
         // The ship without custom spawn gets the default side layout and is active.
@@ -752,18 +752,18 @@ public sealed class SpawnRulesTests
         Assert.Equal(50, player1.InitialHp);
         Assert.Equal(-5, player1.SpawnX);
         Assert.Equal(3, player1.SpawnY);
-        Assert.Equal(6, player1.SpawnAngleSteps);
+        Assert.Equal((6, 8), player1.SpawnAngle);
 
         var second = rules.Objects["player1-2"];
         Assert.Null(second.InitialHp);
         Assert.Equal(0, second.SpawnX);
         Assert.Equal(0, second.SpawnY);
-        Assert.Null(second.SpawnAngleSteps);
+        Assert.Null(second.SpawnAngle);
 
         var player2 = rules.Objects["player2"];
         Assert.Equal(40, player2.Fuel);
         Assert.Null(player2.SpawnX);
-        Assert.Equal(3, player2.SpawnAngleSteps);
+        Assert.Equal((3, 8), player2.SpawnAngle);
 #pragma warning restore CS8602
     }
 
@@ -773,7 +773,7 @@ public sealed class SpawnRulesTests
         Assert.True(GameRulesParser.TryParse("""{"objects":{"p1":{"angle":" 4 / 8 "}}}""", out var parsed, out _));
         var rules = parsed ?? throw new InvalidOperationException("Rules must parse.");
 #pragma warning disable CS8602
-        Assert.Equal(4, rules.Objects["p1"].SpawnAngleSteps);
+        Assert.Equal((4, 8), rules.Objects["p1"].SpawnAngle);
 #pragma warning restore CS8602
     }
 
@@ -791,16 +791,27 @@ public sealed class SpawnRulesTests
     }
 
     [Theory]
-    [InlineData("""{"objects":{"p1":{"angle":"8/8"}}}""")]
-    [InlineData("""{"objects":{"p1":{"angle":"2/4"}}}""")]
     [InlineData("""{"objects":{"p1":{"angle":4}}}""")]
     [InlineData("""{"objects":{"p1":{"angle":"4/8/8"}}}""")]
     [InlineData("""{"objects":{"p1":{"angle":"-1/8"}}}""")]
-    [InlineData("""{"objects":{"p1":{"angle":"4 / 4"}}}""")]
+    [InlineData("""{"objects":{"p1":{"angle":"1/0"}}}""")]
+    [InlineData("""{"objects":{"p1":{"angle":"x/4"}}}""")]
     public void MalformedAngleIsRejected(string text)
     {
         Assert.False(GameRulesParser.TryParse(text, out _, out var error));
-        Assert.Equal("objects.p1 'angle' must be one of \"0/8\", \"1/8\", ..., \"7/8\".", error);
+        Assert.Equal("objects.p1 'angle' must be a non-negative fraction \"a/b\" with a positive denominator b.", error);
+    }
+
+    [Theory]
+    [InlineData("""{"objects":{"p1":{"angle":"8/8"}}}""")]
+    [InlineData("""{"objects":{"p1":{"angle":"2/4"}}}""")]
+    [InlineData("""{"objects":{"p1":{"angle":"4 / 4"}}}""")]
+    [InlineData("""{"objects":{"p1":{"angle":"3/2"}}}""")]
+    public void FractionalAngleIsAccepted(string text)
+    {
+        // Дробные углы: полный оборот = 1, так что 8/8 и 2/4 (= 1/2) — валидные заголовки.
+        Assert.True(GameRulesParser.TryParse(text, out var rules, out _));
+        Assert.NotNull(rules);
     }
 
 
@@ -833,15 +844,15 @@ public sealed class SpawnRulesTests
             new Dictionary<string, int> { ["player1"] = 2 });
 
         var first = spec.EffectiveRules.ForShip("player1");
-        Assert.Equal((-5, 3, 6), (first.SpawnX, first.SpawnY, first.SpawnAngleSteps));
+        Assert.Equal((-5, 3, (6, 8)), (first.SpawnX, first.SpawnY, first.SpawnAngle));
         Assert.Equal(50, first.InitialHp);
 
         var second = spec.EffectiveRules.ForShip("player1-2");
-        Assert.Equal((0, 0, (int?)null), (second.SpawnX, second.SpawnY, second.SpawnAngleSteps));
+        Assert.Equal((0, 0, null), (second.SpawnX, second.SpawnY, second.SpawnAngle));
 
         var player2 = spec.EffectiveRules.ForShip("player2");
         Assert.Null(player2.SpawnX);
-        Assert.Equal(3, player2.SpawnAngleSteps);
+        Assert.Equal((3, 8), player2.SpawnAngle);
         Assert.Equal(1, spec.EffectiveRules.ForShip("no-such-ship").BurnPerMove);
     }
 

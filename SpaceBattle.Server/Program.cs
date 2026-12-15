@@ -206,6 +206,45 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
     return Results.Created($"/games/{gameId}", snapshot);
 });
 
+// Quick template game (правки 15.12 §2.3): the smallest useful match — two participants, the
+// standard arena, default ships — with a server-generated id, so the admin panel can create
+// games in one click without a per-game form.
+app.MapPost("/admin/games/create-default", (
+    IGameRegistry registry,
+    TimeProvider timeProvider,
+    ILogger<Program> logger) =>
+{
+    var gameId = $"match-{Guid.NewGuid():N}"[..14];
+    if (!registry.TryRegisterGame(gameId, ["player1", "player2"], autoTickEnabled: false))
+        return Results.Json(new ErrorResponse($"Game '{gameId}' already exists"), statusCode: StatusCodes.Status409Conflict);
+
+    logger.LogInformation("Default game {GameId} created from the admin panel", gameId);
+    return Results.Created($"/games/{gameId}", new CreateDefaultGameResponse(gameId, $"/games/{gameId}"));
+});
+
+// Live state of every game (правки 15.12 §2.4): current tick, per-game command queue depth and
+// status — the data of the "Состояние игр" admin table.
+app.MapGet("/admin/games/state", (
+    IGameStateReader stateReader,
+    ICommandQueueDiagnostics queueDiagnostics) =>
+{
+    var depths = queueDiagnostics.GetGameQueueDepths();
+    var rows = stateReader.GetGameIds()
+        .Select(gameId => stateReader.TryGetSnapshot(gameId, out var snapshot)
+            ? new AdminGameStateRow(
+                snapshot.GameId,
+                snapshot.Tick,
+                depths.TryGetValue(gameId, out var depth) ? depth : 0,
+                snapshot.Status,
+                snapshot.AutoTick)
+            : null)
+        .Where(row => row is not null)
+        .Cast<AdminGameStateRow>()
+        .ToArray();
+
+    return Results.Ok(new AdminGameStateResponse(rows));
+});
+
 app.MapGet("/admin/state", (
     HttpContext http,
     ICommandQueueDiagnostics queueDiagnostics,
@@ -350,9 +389,11 @@ app.MapPost("/admin/games/{gameId}/force-end", (
     return Results.Ok(new { status = "finished", winner, tick });
 });
 
-// Worker stop (ТЗ 1.1): only a partition that owns no game and has an empty queue can be
-// stopped; its loop exits, the queue stops accepting commands and new games are placed on
-// the partitions that still run.
+// Worker stop (ТЗ 1.1 + правки 15.12 §3.1): a partition with an empty queue and no games is
+// stopped directly. A partition that owns games can be stopped too, with an explicit
+// game_action: "migrate" moves every game to the least loaded other worker (the migration
+// barrier keeps each game consistent while its commands drain), "pause" keeps the games in
+// the registry with AutoTick off until the worker runs again.
 app.MapPost("/admin/workers/{partition:int}/stop", async (
     int partition,
     HttpContext http,
@@ -363,6 +404,8 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
     IGameAccessValidator access,
     IGameStateReader stateReader,
     ICommandStatusWriter statusWriter,
+    ISystemCommandDispatcher dispatcher,
+    TimeProvider timeProvider,
     ILogger<Program> logger,
     CancellationToken ct) =>
 {
@@ -385,12 +428,20 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
     if (queue.IsPartitionStopped(partition))
         return Results.Ok(new { status = "stopped", partition, already_stopped = true });
 
+    var gameAction = request.GameAction;
+    if (gameAction is not null &&
+        gameAction != StopWorkerRequest.Migrate &&
+        gameAction != StopWorkerRequest.Pause)
+        return Results.Json(
+            new ErrorResponse($"Unknown game_action '{gameAction}': use \"migrate\" or \"pause\""),
+            statusCode: StatusCodes.Status400BadRequest);
+
     var ownedGames = FindGamesOnPartition(partition, access, stateReader, routingTable);
-    if (ownedGames.Count > 0)
+    if (ownedGames.Count > 0 && gameAction is null)
         return Results.Json(
             new
             {
-                error = $"Worker #{partition} still owns {ownedGames.Count} game(s); migrate them to another worker first",
+                error = $"Worker #{partition} still owns {ownedGames.Count} game(s); send game_action \"migrate\" or \"pause\" to stop it with them",
                 partition,
                 games = ownedGames
             },
@@ -401,6 +452,62 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
         return Results.Json(
             new ErrorResponse("Cannot stop the last running worker"),
             statusCode: StatusCodes.Status409Conflict);
+
+    var gamesMigrated = 0;
+    var gamesPaused = 0;
+    if (ownedGames.Count > 0 && gameAction == StopWorkerRequest.Migrate)
+    {
+        // Every game of this partition moves to the least loaded other worker. A target must
+        // run: a stopped worker executes nothing.
+        // The least loaded running worker other than the one being stopped.
+        var target = queueDiagnostics.GetPartitionStats()
+            .Where(q => q.Index != partition && !routingTable.IsPartitionStopped(q.Index))
+            .OrderBy(q => q.Depth)
+            .ThenBy(q => q.Index)
+            .Select(q => (int?)q.Index)
+            .FirstOrDefault();
+        if (target is null)
+            return Results.Json(
+                new ErrorResponse("No other running worker to migrate the games to"),
+                statusCode: StatusCodes.Status409Conflict);
+
+        foreach (var gameId in ownedGames)
+        {
+            if (!access.TryResolveGame(gameId, out var session))
+                continue;
+
+            var from = routingTable.PartitionOf(session.GameKey);
+            if (!session.TryBeginMigration(from, target.Value, timeProvider.GetUtcNow()))
+                continue; // already migrating to somewhere: its barrier will finish the move
+
+            var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.MigrateGame, null, ct);
+            if (dispatched.Outcome != QueueEnqueueOutcome.Enqueued)
+            {
+                session.AbortMigration();
+                continue;
+            }
+
+            gamesMigrated++;
+        }
+
+        if (gamesMigrated == 0)
+            return Results.Json(
+                new ErrorResponse($"None of the {ownedGames.Count} game(s) of worker #{partition} could be migrated"),
+                statusCode: StatusCodes.Status409Conflict);
+    }
+    else if (ownedGames.Count > 0 && gameAction == StopWorkerRequest.Pause)
+    {
+        // Pause: the games stay in the registry with their ticks off; commands still queue up
+        // and will be executed once the worker is started again (or after a manual migrate).
+        foreach (var gameId in ownedGames)
+        {
+            if (access.TryResolveGame(gameId, out var session))
+            {
+                session.SetAutoTick(false);
+                gamesPaused++;
+            }
+        }
+    }
 
     // The last command may still be executing: give the worker a moment to become idle.
     if (!await WaitWorkerIdleAsync(partition, queueDiagnostics, workerDiagnostics, TimeSpan.FromMilliseconds(500), ct))
@@ -444,7 +551,14 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
         "Worker #{Partition} stopped by administrator (force: {Force}, commands cancelled: {Cancelled})",
         partition, request.Force, abandoned.Count);
 
-    return Results.Ok(new { status = "stopped", partition, cancelled_commands = abandoned.Count });
+    return Results.Ok(new
+    {
+        status = "stopped",
+        partition,
+        games_migrated = gamesMigrated,
+        games_paused = gamesPaused,
+        cancelled_commands = abandoned.Count
+    });
 });
 
 // Counterpart of the stop endpoint: starts the loop of a stopped partition again.

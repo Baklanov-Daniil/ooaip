@@ -18,7 +18,14 @@ public sealed record ArenaShipSnapshot(
     [property: JsonPropertyName("is_alive")] bool IsAlive,
     [property: JsonPropertyName("score")] int Score,
     [property: JsonPropertyName("fuel")] int? Fuel = null,
-    [property: JsonPropertyName("max_fuel")] int? MaxFuel = null);
+    [property: JsonPropertyName("max_fuel")] int? MaxFuel = null)
+{
+    /// <summary>Heading numerator (a) of the exact fraction a/b; full turn = 1. Already reduced.</summary>
+    [JsonPropertyName("angle_num")] public int AngleNumerator { get; init; }
+
+    /// <summary>Heading denominator (b) of the exact fraction a/b; positive, already reduced.</summary>
+    [JsonPropertyName("angle_den")] public int AngleDenominator { get; init; }
+}
 
 public sealed record ProjectileSnapshot(
     [property: JsonPropertyName("id")] string Id,

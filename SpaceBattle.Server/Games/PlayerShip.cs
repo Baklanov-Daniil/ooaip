@@ -153,5 +153,11 @@ public sealed class PlayerShip : IMoving, IRotating
             IsAlive,
             Score,
             FuelEnabled ? Fuel : null,
-            FuelEnabled ? MaxFuel : null);
+            FuelEnabled ? MaxFuel : null)
+        {
+            // Exact heading fraction a/b (already reduced); the legacy "angle" string stays
+            // for old clients, new consumers read the two integer fields.
+            AngleNumerator = CurrentAngle.Numerator,
+            AngleDenominator = CurrentAngle.Denominator
+        };
 }

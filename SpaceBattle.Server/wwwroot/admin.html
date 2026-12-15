@@ -266,6 +266,7 @@
 
     <div class="url-bar">
       <input id="baseUrl" type="text" value="" />
+      <button class="small primary" id="createDefaultBtn" onclick="createDefaultGame()">+ Создать игру</button>
       <button class="small" onclick="refresh(true)">Обновить</button>
       <button class="small battle" onclick="openPage('/')">⚔️ На арену</button>
     </div>
@@ -283,19 +284,16 @@
             <tr>
               <th>Воркер</th>
               <th>Состояние</th>
-              <th>Очередь</th>
-              <th>Заполненность</th>
-              <th>Поступило</th>
-              <th>Обработано</th>
-              <th>Отклонов</th>
-              <th>Ошибок</th>
+              <th>Глубина очереди</th>
               <th>Загруженность</th>
+              <th>Поступило / Обработано</th>
+              <th>Ошибки</th>
               <th>Последняя команда</th>
               <th>Управление</th>
             </tr>
           </thead>
           <tbody id="workersBody">
-            <tr><td colspan="11" class="muted">Загрузка…</td></tr>
+            <tr><td colspan="8" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -303,24 +301,21 @@
 
     <section class="card">
       <div class="card-header">
-        <span class="card-title">Очередь игр</span>
-        <span class="muted" style="font-size:11px;">сколько игр закреплено за каждым воркером и как забита его очередь команд: текущая глубина, пик с момента старта, загруженность</span>
+        <span class="card-title">Состояние игр</span>
+        <span class="muted" style="font-size:11px;">каждая живая игра: текущий тик, сколько её команд ждёт в очереди (при остановленных тиках они копятся здесь), статус</span>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Очередь</th>
-              <th>Игр</th>
-              <th>Глубина</th>
-              <th>Пик очереди</th>
-              <th>Заполненность</th>
-              <th>Загруженность</th>
+              <th>Название</th>
+              <th>Текущий тик</th>
+              <th>Заполненность очереди (команд)</th>
               <th>Состояние</th>
             </tr>
           </thead>
-          <tbody id="queuesBody">
-            <tr><td colspan="7" class="muted">Загрузка…</td></tr>
+          <tbody id="gameStateBody">
+            <tr><td colspan="4" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -345,7 +340,6 @@
               <th>Статус</th>
               <th>Тик</th>
               <th>AutoTick</th>
-              <th>Топливо</th>
               <th>Участники</th>
               <th>Кораблей</th>
               <th>Очередь воркера</th>
@@ -354,7 +348,7 @@
             </tr>
           </thead>
           <tbody id="gamesBody">
-            <tr><td colspan="11" class="muted">Загрузка…</td></tr>
+            <tr><td colspan="10" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -386,11 +380,12 @@
     </section>
 
     <div class="hint">
-      Страница автоматически опрашивает <code>GET /admin/state</code> раз в секунду.
-      «Загруженность» — доля времени воркера в активной обработке команд;
-      «Заполненность» — текущая глубина очереди от её ёмкости; «Пик очереди» — максимальная глубина с момента старта
-      (воркер успевает разгрести очередь между опросами, поэтому текущая глубина почти всегда 0).
-      Остановить можно только пустой воркер без игр; «Завершить игру» мгновенно заканчивает бой — победителем становится лидер по живым кораблям.
+      Страница автоматически опрашивает <code>GET /admin/state</code> и <code>GET /admin/games/state</code> раз в секунду.
+      «Глубина очереди» — сколько команд ждёт в буфере воркера (с полосой заполненности);
+      «Загруженность» — доля времени воркера в активной обработке команд; «Поступило / Обработано» — счётчики команд воркера.
+      «Состояние игр» — тик каждой игры и глубина очереди её команд (при остановленных тиках команды копятся и видны здесь).
+      Остановка воркера с играми: «Ост. с переносом» переезд игр на самый свободный воркер, «Ост. с паузой» — игры остаются в реестре с выключенными тиками.
+      «+ Создать игру» — шаблонная игра (2 участника, стандартное поле), не чаще раза в секунду.
     </div>
   </main>
 
@@ -470,6 +465,47 @@
       }
     }
 
+    // Остановка воркера с живыми играми (правки 15.12 §3.1): migrate — игры уходят на самый
+    // свободный воркер, pause — остаются в реестре с выключенными тиками. Подтверждение
+    // предупреждает о судьбе всех игр (§5 Риск 2).
+    async function stopWorkerWithGames(partition, action) {
+      const games = lastAdmin && lastAdmin.games
+        ? lastAdmin.games.filter(g => g.partition === partition).map(g => g.game_id)
+        : [];
+      const verb = action === 'migrate'
+        ? `Все ${games.length} игр(ы) будут перенесены на самый свободный воркер`
+        : `Все ${games.length} игр(ы) будут поставлены на паузу и останутся в реестре`;
+      if (!confirm(`Остановить воркер #${partition}? ${verb}.`)) return;
+      try {
+        const result = await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true, game_action: action });
+        showDumpStatus(`Воркер #${partition} остановлен: перенесено игр — ${result.games_migrated}, на паузе — ${result.games_paused}.`);
+        await refresh();
+      } catch (err) {
+        alert('Не удалось остановить воркер #' + partition + ': ' + err);
+        await refresh();
+      }
+    }
+
+    // Создание шаблонной игры (правки 15.12 §2.3): POST /admin/games/create-default —
+    // 2 участника, стандартное поле, обычные корабли. Cooldown 1 c (§5 Риск 3).
+    let createDefaultAt = 0;
+    async function createDefaultGame() {
+      const btn = document.getElementById('createDefaultBtn');
+      const now = Date.now();
+      if (now - createDefaultAt < 1000) return;
+      createDefaultAt = now;
+      btn.disabled = true;
+      try {
+        const result = await postJson(`${apiBase()}/admin/games/create-default`, {});
+        showDumpStatus(`Игра ${result.game_id} создана (2 участника, стандартное поле).`);
+        await refresh();
+      } catch (err) {
+        alert('Не удалось создать игру: ' + err);
+      } finally {
+        setTimeout(() => { btn.disabled = false; }, Math.max(0, 1000 - (Date.now() - now)));
+      }
+    }
+
     async function startWorker(partition) {
       try {
         await postJson(`${apiBase()}/admin/workers/${partition}/start`, {});
@@ -482,7 +518,7 @@
     function renderWorkers(admin) {
       const body = document.getElementById('workersBody');
       if (!admin.partitions || admin.partitions.length === 0) {
-        body.innerHTML = '<tr><td colspan="11" class="muted">Нет данных</td></tr>';
+        body.innerHTML = '<tr><td colspan="8" class="muted">Нет данных</td></tr>';
         return;
       }
       const gamesByPartition = new Map((admin.queues || []).map(q => [q.index, q.games]));
@@ -495,22 +531,21 @@
         const lastRunning = !stopped && running <= 1;
         let reason = '';
         if (!stopped && !idle) reason = 'Воркер не пуст: дождитесь, пока очередь освободится и все команды будут обработаны';
-        else if (!stopped && owned > 0) reason = `На воркере ${owned} игр(ы) — сначала перенесите их на другого воркера`;
+        else if (!stopped && owned > 0) reason = `На воркере ${owned} игр(ы) — остановите его с переносом или паузой (кнопка «Ост. с играми»), либо перенесите их вручную`;
         else if (lastRunning) reason = 'Это последний работающий воркер';
         const control = stopped
           ? `<button class="small primary" onclick="startWorker(${p.index})">Запустить</button>`
-          : `<button class="small danger" ${reason ? 'disabled' : ''} title="${escapeHtml(reason)}" onclick="stopWorker(${p.index})">Стоп</button>`;
+          : `<button class="small danger" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановка пустого воркера')}" onclick="stopWorker(${p.index})">Стоп</button>
+             <button class="small" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановить воркер и перенести его игры на самый свободный воркер')}" onclick="stopWorkerWithGames(${p.index}, 'migrate')">Ост. с переносом</button>
+             <button class="small" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановить воркер и поставить его игры на паузу (AutoTick off)')}" onclick="stopWorkerWithGames(${p.index}, 'pause')">Ост. с паузой</button>`;
         return `
         <tr>
           <td><span class="badge b-part">W#${p.index}</span></td>
           <td>${workerBadge(p.worker_state)}</td>
-          <td>${p.queue_depth}</td>
           <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
-          <td>${p.enqueued_total}</td>
-          <td class="ok">${p.processed_total}</td>
-          <td class="${p.rejected_total > 0 ? 'err' : ''}">${p.rejected_total}</td>
-          <td class="${p.failed_total > 0 ? 'err' : ''}">${p.failed_total}</td>
           <td>${utilBar(p.utilization)}</td>
+          <td>${p.enqueued_total} / <span class="ok">${p.processed_total}</span></td>
+          <td class="${p.rejected_total + p.failed_total > 0 ? 'err' : ''}">${p.rejected_total + p.failed_total}</td>
           <td>${fmtTime(p.last_processed_at)}</td>
           <td>${control}</td>
         </tr>
@@ -518,25 +553,34 @@
       }).join('');
     }
 
-    // Секция «Очередь игр»: одна строка на очередь команд каждого воркера.
-    function renderQueues(admin) {
-      const body = document.getElementById('queuesBody');
-      const queues = admin.queues || [];
-      if (queues.length === 0) {
-        body.innerHTML = '<tr><td colspan="7" class="muted">Нет данных</td></tr>';
+    // Секция «Состояние игр»: GET /admin/games/state — по строке на живую игру.
+    let lastGameState = { games: [] };
+    async function renderGameState() {
+      const body = document.getElementById('gameStateBody');
+      try {
+        const res = await fetch(`${apiBase()}/admin/games/state`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        lastGameState = await res.json();
+      } catch {
+        // Опрос продолжится на следующем такте; старые данные лучше пустых.
+      }
+      const games = lastGameState.games || [];
+      if (games.length === 0) {
+        body.innerHTML = '<tr><td colspan="4" class="muted">Игр нет</td></tr>';
         return;
       }
-      body.innerHTML = queues.map(q => `
+      body.innerHTML = games.map(g => {
+        const badge = g.status === 'in_progress'
+          ? '<span class="badge b-ok">идёт</span>'
+          : '<span class="badge b-done">завершена</span>';
+        return `
         <tr>
-          <td><span class="badge b-part">W#${q.index}</span></td>
-          <td>${q.games}</td>
-          <td>${q.queue_depth}</td>
-          <td>${q.peak_queue_depth}</td>
-          <td>${queueBar(q.queue_depth, q.queue_capacity)}</td>
-          <td>${utilBar(q.utilization)}</td>
-          <td>${workerBadge(q.worker_state)}</td>
-        </tr>
-      `).join('');
+          <td><strong>${escapeHtml(g.game_id)}</strong></td>
+          <td>${g.current_tick}</td>
+          <td>${queueBar(g.queue_depth, 1024)}</td>
+          <td>${badge}</td>
+        </tr>`;
+      }).join('');
     }
 
     function migrationSelect(admin, g) {
@@ -573,7 +617,7 @@
     function renderGames(admin) {
       const body = document.getElementById('gamesBody');
       if (!admin.games || admin.games.length === 0) {
-        body.innerHTML = '<tr><td colspan="11" class="muted">Игр нет — создайте игру на арене</td></tr>';
+        body.innerHTML = '<tr><td colspan="10" class="muted">Игр нет — создайте игру кнопкой «+ Создать игру» или на арене</td></tr>';
         return;
       }
       const partitionByIdx = new Map((admin.partitions || []).map(p => [p.index, p]));
@@ -721,7 +765,7 @@
         dot.className = 'status-dot ' + (admin.ready ? 'ok' : 'warn');
 
         renderWorkers(admin);
-        renderQueues(admin);
+        renderGameState();
         renderGames(admin);
         renderMigrations(admin);
         if (admin.maintenance) {
