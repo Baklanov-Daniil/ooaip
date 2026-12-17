@@ -712,7 +712,7 @@ public sealed class ServerAdminOperationsTests
         var workersTable = html[html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal)..html.IndexOf("Состояние игр", StringComparison.Ordinal)];
         Assert.DoesNotContain("Пик очереди", workersTable);
         Assert.Contains("<th>Управление</th>", workersTable);
-        Assert.Contains("stopWorker(${p.index})", html);
+        Assert.Contains("stopWorkerSmart(${p.index})", html);
         Assert.Contains("startWorker(${p.index})", html);
         Assert.DoesNotContain("p.peak_queue_depth", html);
 
@@ -725,7 +725,8 @@ public sealed class ServerAdminOperationsTests
             "«Состояние игр» must sit between the worker and game tables");
         Assert.Contains("/admin/games/state", html);
         Assert.Contains("renderGameState", html);
-        Assert.DoesNotContain("q.peak_queue_depth", html);
+        // Пик-глубина законно вернулся в таблицу воркеров как подсказка у полоски очереди.
+        Assert.Contains("q.peak_queue_depth", html);
         Assert.Contains("p.utilization", html);
 
         // 1.5 / 1.3 / 2.3: migration select, force end and dump/restore.
@@ -738,11 +739,12 @@ public sealed class ServerAdminOperationsTests
         Assert.Contains("/admin/workers/${partition}/stop", html);
         Assert.Contains("/admin/workers/${partition}/start", html);
 
-        // правки 15.12: кнопка шаблонной игры, остановка с переносом/паузой, без колонки топлива.
+        // правки 15.12 + ревью 17.12: кнопка шаблонной игры, один умный «Стоп» (game_action=auto),
+        // без колонки топлива.
         Assert.Contains("createDefaultGame()", html);
         Assert.Contains("/admin/games/create-default", html);
-        Assert.Contains("stopWorkerWithGames(${p.index}, 'migrate')", html);
-        Assert.Contains("stopWorkerWithGames(${p.index}, 'pause')", html);
+        Assert.Contains("stopWorkerSmart(${p.index})", html);
+        Assert.Contains("game_action: 'auto'", html);
         Assert.DoesNotContain("Топливо", html);
     }
 

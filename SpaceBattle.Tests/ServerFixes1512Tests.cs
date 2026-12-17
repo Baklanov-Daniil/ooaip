@@ -173,6 +173,29 @@ public sealed class ServerFixes1512Tests
         var response = await client.PostAsJsonAsync("/admin/workers/0/stop", new { confirm = true, game_action = "explode" });
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
+
+    [Fact]
+    public async Task AutoGameActionMigratesWhenAnotherWorkerRuns()
+    {
+        // Ревью 17.12 №3: одна кнопка «Стоп» — game_action=auto. С другим работающим воркером
+        // игры мигрируют; в один-воркерном сценарии auto вырождается в pause, но остановка
+        // последнего воркера запрещена — сюда она не попадает.
+        using var factory = NewFactory();
+        using var client = factory.CreateClient();
+
+        await CreateGameAsync(client, "auto-me");
+        var registry = factory.Services.GetRequiredService<IGameRegistry>();
+        Assert.True(registry.TryResolveGame("auto-me", out var session));
+        var routing = factory.Services.GetRequiredService<IRoutingTable>();
+        var from = routing.PartitionOf(session.GameKey);
+
+        var stopped = await client.PostAsJsonAsync($"/admin/workers/{from}/stop", new { confirm = true, game_action = "auto" });
+        Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+        var result = await stopped.Content.ReadFromJsonAsync<WorkerStopResult>();
+        Assert.NotNull(result);
+        Assert.True(result.GamesMigrated >= 1, "auto must migrate the worker's games when another worker runs");
+        Assert.Equal(0, result.GamesPaused);
+    }
 }
 
 /// <summary>Wire shape of the 200 answer of POST /admin/workers/{partition}/stop.</summary>

@@ -107,8 +107,16 @@
       gap: 14px;
       padding: 14px 18px 18px;
     }
+    /* Grid-элементы сжимаются по контейнеру (иначе их min-width:auto держит ~570px и
+       на узких экранах появляется горизонтальный скролл). */
+    main > * { min-width: 0; }
     @media (max-width: 1080px) {
       main { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      main { padding: 10px; }
+      .row-2, .row-3, .ai-cta-row { grid-template-columns: 1fr; }
+      .url-bar input { width: 130px; }
     }
 
     .card {
@@ -237,7 +245,7 @@
 
     .ai-cta-row {
       display: grid;
-      grid-template-columns: 1.4fr 1fr 1fr;
+      grid-template-columns: 1.6fr 1fr;
       gap: 8px;
     }
 
@@ -289,8 +297,12 @@
     button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
     button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
 
+    /* Журнал живёт в карточке с жёстким потолком: список записей и инспектор скроллятся
+       внутри своих фиксированных высот, карточка не растёт — правая колонка (и арена слева)
+       не съезжает вниз при заполнении журнала и выборе записи. */
+    .log-card { flex: 0 0 auto; }
     .log-list {
-      max-height: 235px;
+      height: 235px;
       overflow-y: auto;
       font-family: var(--mono);
       font-size: 11.5px;
@@ -327,7 +339,7 @@
       font-family: var(--mono);
       font-size: 11px;
       color: #cbd5e1;
-      max-height: 135px;
+      height: 135px;
       overflow: auto;
       white-space: pre-wrap;
     }
@@ -396,13 +408,9 @@
           <div class="ai-cta-row">
             <button class="battle" id="btnDuel" onclick="startAiDuel()">⚔️ Запустить дуэль 2 ИИ</button>
             <button class="danger" onclick="stopAiDuel()">Стоп ИИ</button>
-            <button class="primary" onclick="sendSimultaneousDemo()"
-                    title="Отправляет 4 команды одновременно от двух игроков. Сброс арены — только когда залпу не из чего стрелять: игра закончена, корабли ещё не расставлены или автотики остановлены">⚡ Параллельный залп</button>
           </div>
           <div style="font-size:11px; color:var(--muted); margin-top:6px;">
-            «Параллельный залп» отправляет 4 команды от двух игроков одновременно и не трогает позиции идущего боя.
-            Сброс арены (корабли встают на стартовые позиции) нужен только законченному бою и игре, где корабли ещё не расставлены;
-            если остановлены только автотики — они включаются без сброса.
+            Дуэль двух ИИ: два независимых async-агента стреляют и маневрируют одновременно.
           </div>
 
           <div class="row-2">
@@ -435,15 +443,15 @@
           <div class="row-3">
             <label>dx <input id="vx" type="number" value="2" /></label>
             <label>dy <input id="vy" type="number" value="1" /></label>
-            <label>delta (/8) <input id="delta" type="number" value="1" /></label>
+            <label>поворот, ° <input id="deltaDeg" type="number" value="45" step="15" min="-360" max="360" /></label>
           </div>
 
           <div class="row-3">
             <button class="success" onclick="sendCmd('Thrust', getVelArgs())">Thrust</button>
             <button class="primary" onclick="sendCmd('Fire', {})">🔥 Fire</button>
             <button class="danger" onclick="sendCmd('Stop', {})">Stop</button>
-            <button onclick="sendCmd('Rotate', { delta: Number(document.getElementById('delta').value) || 1 })">Rotate +</button>
-            <button onclick="sendCmd('Rotate', { delta: -(Number(document.getElementById('delta').value) || 1) })">Rotate -</button>
+            <button onclick="sendCmd('Rotate', degToRotateArgs(+1))">Rotate +</button>
+            <button onclick="sendCmd('Rotate', degToRotateArgs(-1))">Rotate -</button>
             <button onclick="sendCmd('Move', getVelArgs())">Move</button>
           </div>
           <div style="font-size:11px;color:var(--muted);">
@@ -511,13 +519,13 @@
         </div>
       </section>
 
-      <section class="card" style="flex:1;">
+      <section class="card log-card">
         <div class="card-header">
           <span class="card-title">Живой журнал HTTP / Worker событий</span>
           <button class="small" onclick="clearLogs()">Очистить</button>
         </div>
         <div id="logList" class="log-list"></div>
-        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ» или «⚡ Параллельный залп», чтобы увидеть одновременную работу двух кораблей. Команды адресуются ключами игры и игрока (game_key / user_keys).</pre>
+        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ», чтобы увидеть одновременную работу двух кораблей. Команды адресуются ключами игры и игрока (game_key / user_keys).</pre>
       </section>
     </div>
   </main>
@@ -624,6 +632,25 @@
           parseInt(document.getElementById('vy').value, 10) || 0
         ]
       };
+    }
+
+    // Градусы -> аргументы Rotate: точная дробь a/b (полный оборот = 1),
+    // знак берётся из направления кнопки. 45° -> 1/8.
+    function degToRotateArgs(sign) {
+      const deg = Math.abs(Number(document.getElementById('deltaDeg').value) || 0);
+      if (!deg) return { delta: sign * 1 };
+      const g = gcd(Math.round(deg), 360);
+      return { numerator: sign * Math.round(deg) / g, denominator: 360 / g };
+    }
+
+    function gcd(a, b) { return b ? gcd(b, a % b) : Math.abs(a); }
+
+    // Дробь a/b -> градусы: человеческий вид угла корабля (0° = вдоль +X).
+    function angleToDeg(angleStr) {
+      const rad = parseAngleRad(angleStr);
+      let deg = Math.round(rad * 180 / Math.PI) % 360;
+      if (deg < 0) deg += 360;
+      return deg;
     }
 
     function parseAngleRad(angleStr) {
@@ -825,7 +852,7 @@
             pos:(${ship.position[0]},${ship.position[1]}) vel:(${ship.velocity[0]},${ship.velocity[1]})
           </div>
           <div style="color:var(--muted);">
-            angle: ${ship.angle} &nbsp;|&nbsp; score: <strong style="color:var(--text);">${ship.score}</strong>
+            angle: ${angleToDeg(ship.angle)}° &nbsp;|&nbsp; score: <strong style="color:var(--text);">${ship.score}</strong>
           </div>
         `;
       };
@@ -918,23 +945,68 @@
     }
 
     // === Создание игры с файлом правил (.txt с JSON) ===
-    const RULES_TEMPLATE = `{
-  "tick": { "interval_ms": 120 },
-  "arena": { "half_width": 22, "half_height": 14 },
-  "ship": { "initial_hp": 100, "fire_cooldown_ticks": 3 },
-  "projectile": { "speed": 3, "damage": 20, "ttl_ticks": 20 },
-  "fuel": { "enabled": true, "initial": 30, "burn_per_move": 2 },
-  "ship_collision_damage": 10,
-  "objects": {
-    "player1": { "initial_hp": 120, "spawn": [-12, 4], "angle": "0/8" },
-    "player2": { "fuel": 40, "spawn": [12, -4], "angle": "4/8" }
-  }
-}`;
+    // Живой шаблон (ревью 17.12 №4): подставляет участников, размер флота и — главное —
+    // каждый добавленный корабль с координатами спавна и углом, ровно по схеме сервера:
+    // игрок 1 слева (-spawnX, lane) носом вправо (0/8), игрок 2 справа (spawnX, -lane) носом
+    // влево (4/8); флот расходится полосами 0, +3, -3, +6, -6… Шаблон виден в textarea
+    // и обновляется при каждом изменении участников/флота.
+    function buildRulesTemplate() {
+      const participants = (document.getElementById('newParticipants').value || 'player1, player2')
+        .split(',').map(p => p.trim()).filter(Boolean);
+      const fleetSize = Math.max(1, parseInt(document.getElementById('newFleetSize').value, 10) || 1);
+
+      const halfWidth = 22, halfHeight = 14;
+      const spawnX = Math.max(4, halfWidth - 8);
+      const fleetLane = shipIndex => {
+        if (shipIndex === 0) return 0;
+        const offset = Math.min(3 * Math.floor((shipIndex + 1) / 2), Math.max(0, halfHeight - 2));
+        return shipIndex % 2 === 1 ? offset : -offset;
+      };
+      const shipId = (name, i) => i === 0 ? name : `${name}-${i + 1}`;
+
+      const objects = {};
+      participants.forEach((name, participantIndex) => {
+        for (let i = 0; i < fleetSize; i++) {
+          const lane = fleetLane(i);
+          let x, y, angle;
+          if (participantIndex === 0) { x = -spawnX; y = lane; angle = '0/8'; }
+          else if (participantIndex === 1) { x = spawnX; y = -lane; angle = '4/8'; }
+          else {
+            y = (participantIndex % 2 === 0 ? 1 : -1) * Math.min(8, halfHeight - 2);
+            x = lane; angle = `${2 * (participantIndex % 4)}/8`;
+          }
+          objects[shipId(name, i)] = {
+            ...(i === 0 ? { initial_hp: participantIndex === 0 ? 120 : 100 } : {}),
+            spawn: [x, y],
+            angle
+          };
+        }
+      });
+
+      const template = {
+        tick: { interval_ms: 120 },
+        arena: { half_width: halfWidth, half_height: halfHeight },
+        ship: { initial_hp: 100, fire_cooldown_ticks: 3 },
+        projectile: { speed: 3, damage: 20, ttl_ticks: 20 },
+        fuel: { enabled: true, initial: 30, burn_per_move: 2 },
+        ship_collision_damage: 10,
+        objects
+      };
+      return JSON.stringify(template, null, 2);
+    }
 
     function fillDefaultRulesTemplate() {
-      document.getElementById('rulesText').value = RULES_TEMPLATE;
+      document.getElementById('rulesText').value = buildRulesTemplate();
       validateRulesText();
     }
+
+    // Шаблон обновляется сам при изменении участников и размера флота.
+    document.getElementById('newParticipants').addEventListener('input', () => {
+      if (!document.getElementById('rulesText').value.trim()) fillDefaultRulesTemplate();
+    });
+    document.getElementById('newFleetSize').addEventListener('change', () => {
+      if (!document.getElementById('rulesText').value.trim()) fillDefaultRulesTemplate();
+    });
 
     function onRulesFileSelected(input) {
       const file = input.files && input.files[0];
@@ -1033,25 +1105,6 @@
 
     // Демонстрация одновременных параллельных запросов от двух игроков. Arena reset only when the
     // salvo has nothing to shoot from: a battle in progress keeps its positions.
-    async function sendSimultaneousDemo() {
-      await pollArenaState();
-      const snap = appState.snapshot;
-      const anyShipInPlay = (snap && snap.ships || []).some(ship => ship.is_active && ship.is_alive);
-      if (!snap || snap.status !== 'in_progress' || !anyShipInPlay) {
-        // Finished battle, or ships that were never spawned (a fresh game starts at (0, 0)).
-        await resetArenaOnly(true);
-      } else if (!snap.auto_tick) {
-        // Ticks are stopped: turn them on without moving the ships.
-        await fetch(`${apiBase()}/games/${encodeURIComponent(currentGameId())}/simulation/start`, { method: 'POST' });
-      }
-      await Promise.all([
-        postCommand('player1', 'Thrust', { velocity: [2, 2] }),
-        postCommand('player2', 'Thrust', { velocity: [-2, -1] }),
-        postCommand('player1', 'Fire', { direction: [3, 0] }),
-        postCommand('player2', 'Fire', { direction: [-3, 1] })
-      ]);
-    }
-
     // === Два независимых параллельных ИИ-бота ===
     async function startAiDuel() {
       stopAiDuel();

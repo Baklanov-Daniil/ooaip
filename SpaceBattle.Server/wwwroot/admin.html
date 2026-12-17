@@ -205,6 +205,7 @@
     /* Кнопки строки игры переносятся на вторую строку, чтобы таблица помещалась на экране. */
     td.game-actions { white-space: normal; min-width: 250px; max-width: 290px; }
     td.game-actions > * { margin: 2px 4px 2px 0; vertical-align: middle; }
+    select.migrate { max-width: 110px; }
 
     .bar {
       width: 130px;
@@ -215,6 +216,8 @@
       display: inline-block;
       vertical-align: middle;
       margin-right: 7px;
+      /* дорожка всегда видна как «полоска», даже при нуле */
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
     }
     .bar-fill {
       height: 100%;
@@ -344,7 +347,7 @@
               <th>Кораблей</th>
               <th>Очередь воркера</th>
               <th>Миграция</th>
-              <th></th>
+              <th>Действия</th>
             </tr>
           </thead>
           <tbody id="gamesBody">
@@ -452,33 +455,24 @@
       return data;
     }
 
-    // Остановить воркер: POST /admin/workers/{partition}/stop с явным подтверждением.
-    // Останавливается только этот воркер, остальные продолжают обрабатывать свои очереди.
-    async function stopWorker(partition) {
-      if (!confirm(`Остановить воркер #${partition}? Он перестанет обрабатывать команды, пока вы не запустите его снова.`)) return;
+    // Остановка воркера одним действием (ревью 17.12): пустой воркер просто останавливается;
+    // воркер с играми — если есть другой свободный/работающий воркер, игры мигрируют на самый
+    // свободный из них; свободных нет — игры ставятся на паузу и остаются в реестре.
+    // Решение, migrate или pause, принимает сервер (game_action=auto).
+    async function stopWorkerSmart(partition) {
+      const owned = lastAdmin && lastAdmin.games
+        ? lastAdmin.games.filter(g => g.partition === partition).length
+        : 0;
+      const msg = owned > 0
+        ? `Остановить воркер #${partition}? Его игры (${owned}) уйдут на свободный воркер; если свободных нет — будут поставлены на паузу.`
+        : `Остановить воркер #${partition}? Он перестанет обрабатывать команды, пока вы не запустите его снова.`;
+      if (!confirm(msg)) return;
       try {
-        await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true });
-        await refresh();
-      } catch (err) {
-        alert('Не удалось остановить воркер #' + partition + ': ' + err);
-        await refresh();
-      }
-    }
-
-    // Остановка воркера с живыми играми (правки 15.12 §3.1): migrate — игры уходят на самый
-    // свободный воркер, pause — остаются в реестре с выключенными тиками. Подтверждение
-    // предупреждает о судьбе всех игр (§5 Риск 2).
-    async function stopWorkerWithGames(partition, action) {
-      const games = lastAdmin && lastAdmin.games
-        ? lastAdmin.games.filter(g => g.partition === partition).map(g => g.game_id)
-        : [];
-      const verb = action === 'migrate'
-        ? `Все ${games.length} игр(ы) будут перенесены на самый свободный воркер`
-        : `Все ${games.length} игр(ы) будут поставлены на паузу и останутся в реестре`;
-      if (!confirm(`Остановить воркер #${partition}? ${verb}.`)) return;
-      try {
-        const result = await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true, game_action: action });
-        showDumpStatus(`Воркер #${partition} остановлен: перенесено игр — ${result.games_migrated}, на паузе — ${result.games_paused}.`);
+        const result = await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true, game_action: 'auto' });
+        const fate = result.games_migrated > 0
+          ? `перенесено игр — ${result.games_migrated}`
+          : result.games_paused > 0 ? `игр на паузе — ${result.games_paused}` : 'игр не было';
+        showDumpStatus(`Воркер #${partition} остановлен (${fate}).`);
         await refresh();
       } catch (err) {
         alert('Не удалось остановить воркер #' + partition + ': ' + err);
@@ -515,6 +509,9 @@
       }
     }
 
+    function peakDepth(index) { return peakByPartitionCache.get(index) || 0; }
+    let peakByPartitionCache = new Map();
+
     function renderWorkers(admin) {
       const body = document.getElementById('workersBody');
       if (!admin.partitions || admin.partitions.length === 0) {
@@ -522,6 +519,8 @@
         return;
       }
       const gamesByPartition = new Map((admin.queues || []).map(q => [q.index, q.games]));
+      const peakByPartition = new Map((admin.queues || []).map(q => [q.index, q.peak_queue_depth]));
+      peakByPartitionCache = peakByPartition;
       const running = admin.partitions.filter(p => p.worker_state !== 'stopped').length;
       body.innerHTML = admin.partitions.map(p => {
         const stopped = p.worker_state === 'stopped';
@@ -533,16 +532,19 @@
         if (!stopped && !idle) reason = 'Воркер не пуст: дождитесь, пока очередь освободится и все команды будут обработаны';
         else if (!stopped && owned > 0) reason = `На воркере ${owned} игр(ы) — остановите его с переносом или паузой (кнопка «Ост. с играми»), либо перенесите их вручную`;
         else if (lastRunning) reason = 'Это последний работающий воркер';
+        // Одна кнопка «Стоп»: пустой воркер останавливается как есть, воркер с играми —
+        // игры уходят на свободный воркер, а если свободных нет — ставятся на паузу.
+        const stopTitle = owned > 0
+          ? `Остановить воркер: ${owned} игр(ы) уйдут на свободный воркер (нет свободных — пауза)`
+          : 'Остановить пустой воркер';
         const control = stopped
           ? `<button class="small primary" onclick="startWorker(${p.index})">Запустить</button>`
-          : `<button class="small danger" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановка пустого воркера')}" onclick="stopWorker(${p.index})">Стоп</button>
-             <button class="small" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановить воркер и перенести его игры на самый свободный воркер')}" onclick="stopWorkerWithGames(${p.index}, 'migrate')">Ост. с переносом</button>
-             <button class="small" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : 'Остановить воркер и поставить его игры на паузу (AutoTick off)')}" onclick="stopWorkerWithGames(${p.index}, 'pause')">Ост. с паузой</button>`;
+          : `<button class="small danger" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : stopTitle)}" onclick="stopWorkerSmart(${p.index})">Стоп</button>`;
         return `
         <tr>
           <td><span class="badge b-part">W#${p.index}</span></td>
           <td>${workerBadge(p.worker_state)}</td>
-          <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
+          <td>${queueBar(p.queue_depth, p.queue_capacity)}<span class="muted" title="пик с момента старта">пик ${peakDepth(p.index)}</span></td>
           <td>${utilBar(p.utilization)}</td>
           <td>${p.enqueued_total} / <span class="ok">${p.processed_total}</span></td>
           <td class="${p.rejected_total + p.failed_total > 0 ? 'err' : ''}">${p.rejected_total + p.failed_total}</td>
@@ -569,6 +571,7 @@
         body.innerHTML = '<tr><td colspan="4" class="muted">Игр нет</td></tr>';
         return;
       }
+      const capacity = lastAdmin && lastAdmin.capacity_per_worker ? lastAdmin.capacity_per_worker : 1024;
       body.innerHTML = games.map(g => {
         const badge = g.status === 'in_progress'
           ? '<span class="badge b-ok">идёт</span>'
@@ -577,8 +580,8 @@
         <tr>
           <td><strong>${escapeHtml(g.game_id)}</strong></td>
           <td>${g.current_tick}</td>
-          <td>${queueBar(g.queue_depth, 1024)}</td>
-          <td>${badge}</td>
+          <td>${queueBar(g.queue_depth, capacity)}</td>
+          <td>${badge}${g.auto_tick ? '' : ' <span class="muted" title="автотики выключены">· пауза</span>'}</td>
         </tr>`;
       }).join('');
     }

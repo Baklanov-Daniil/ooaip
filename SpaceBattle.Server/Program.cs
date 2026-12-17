@@ -431,17 +431,23 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
     var gameAction = request.GameAction;
     if (gameAction is not null &&
         gameAction != StopWorkerRequest.Migrate &&
-        gameAction != StopWorkerRequest.Pause)
+        gameAction != StopWorkerRequest.Pause &&
+        gameAction != StopWorkerRequest.Auto)
         return Results.Json(
-            new ErrorResponse($"Unknown game_action '{gameAction}': use \"migrate\" or \"pause\""),
+            new ErrorResponse($"Unknown game_action '{gameAction}': use \"migrate\", \"pause\" or \"auto\""),
             statusCode: StatusCodes.Status400BadRequest);
+
+    // One-click rule: "auto" decides by the fleet of running workers — migrate when another
+    // worker can take the games, pause when none can.
+    if (gameAction == StopWorkerRequest.Auto)
+        gameAction = routingTable.RunningPartitionCount > 1 ? StopWorkerRequest.Migrate : StopWorkerRequest.Pause;
 
     var ownedGames = FindGamesOnPartition(partition, access, stateReader, routingTable);
     if (ownedGames.Count > 0 && gameAction is null)
         return Results.Json(
             new
             {
-                error = $"Worker #{partition} still owns {ownedGames.Count} game(s); send game_action \"migrate\" or \"pause\" to stop it with them",
+                error = $"Worker #{partition} still owns {ownedGames.Count} game(s); send game_action \"auto\", \"migrate\" or \"pause\" to stop it with them",
                 partition,
                 games = ownedGames
             },
@@ -468,7 +474,7 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
             .FirstOrDefault();
         if (target is null)
             return Results.Json(
-                new ErrorResponse("No other running worker to migrate the games to"),
+                new ErrorResponse("No other running worker to migrate the games to; use game_action \"pause\" to stop the games instead"),
                 statusCode: StatusCodes.Status409Conflict);
 
         foreach (var gameId in ownedGames)

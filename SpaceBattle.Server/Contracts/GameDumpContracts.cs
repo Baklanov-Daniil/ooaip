@@ -99,6 +99,13 @@ public sealed record StopWorkerRequest(
 
     /// <summary>Stop with live games: pause each of them (AutoTick off) and keep it in the registry.</summary>
     public const string Pause = "pause";
+
+    /// <summary>
+    /// Stop with live games and let the server choose: migrate to the least loaded other worker,
+    /// and pause the games only when no other worker is running (the last worker cannot be stopped
+    /// anyway, so this is the "no free worker" branch of the admin's one-click rule).
+    /// </summary>
+    public const string Auto = "auto";
 }
 
 /// <summary>Row of GET /admin/games/state: one live game with its tick, command queue depth and status.</summary>

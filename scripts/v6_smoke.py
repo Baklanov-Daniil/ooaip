@@ -225,8 +225,8 @@ try:
     check('админ-панель: секция «Состояние игр», колонка «Управление», нет location.href',
           code == 200 and 'Состояние игр'.encode() in raw and '<th>Управление</th>'.encode() in raw and b'location.href' not in raw,
           (code, len(raw)))
-    check('админ-панель: колонка «Топливо» ушла, есть кнопки остановки с играми',
-          'Топливо'.encode() not in raw and b"stopWorkerWithGames(${p.index}, 'migrate')" in raw and b"stopWorkerWithGames(${p.index}, 'pause')" in raw)
+    check('админ-панель: колонка «Топливо» ушла, один умный «Стоп»',
+          'Топливо'.encode() not in raw and b'stopWorkerSmart(${p.index})' in raw and b"game_action: 'auto'" in raw)
     check('админ-панель: кнопка шаблонной игры и опрос состояния игр',
           b'createDefaultGame()' in raw and b'/admin/games/state' in raw and b'/admin/games/create-default' in raw)
 finally:
