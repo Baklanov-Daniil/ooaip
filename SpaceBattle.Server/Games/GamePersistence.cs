@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using SpaceBattle.Lib;
 using SpaceBattle.Server.Configuration;
@@ -9,15 +10,11 @@ using SpaceBattle.Server.Routing;
 using SpaceBattle.Server.Workers;
 
 namespace SpaceBattle.Server.Games;
-
-/// <summary>Outcome of POST /admin/restore.</summary>
-/// <param name="RejectedRecords">Validation errors, with the index of the offending record.</param>
-/// <param name="Counts">How many games were registered; only set on success.</param>
 public sealed record RestoreOutcome(
     RestoreStatus Status,
     IReadOnlyList<RestoreRejection> RejectedRecords,
-    RestoreCounts? Counts);
 
+    RestoreCounts? Counts);
 public enum RestoreStatus
 {
     Restored,
@@ -26,15 +23,9 @@ public enum RestoreStatus
 }
 
 public sealed record RestoreRejection(int Index, string Error);
-
-public sealed record RestoreCounts(int RestoredGames, int SkippedExisting);
-
-/// <summary>
-/// Administrator dump and restore. A dump is taken while player commands are held off
-/// (<see cref="ServerMaintenanceState"/>) and the queues are idle, each game under its
-/// execution gate, so it is a consistent picture. A restore first validates every record and
-/// registers nothing when any of them is broken; existing games are never overwritten.
-/// </summary>
+public sealed record RestoreCounts(
+    [property: JsonPropertyName("restored_games")] int RestoredGames,
+    [property: JsonPropertyName("skipped_existing")] int SkippedExisting);
 public sealed class GamePersistence(
     InMemoryGameRegistry registry,
     IOptions<ServerOptions> options,
@@ -43,19 +34,16 @@ public sealed class GamePersistence(
     ServerMaintenanceState maintenance,
     ILogger<GamePersistence> logger)
 {
-    /// <summary>How long a dump waits for busy workers before it serializes each game under its gate.</summary>
     public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(2);
-
     private static readonly TimeSpan IdlePollInterval = TimeSpan.FromMilliseconds(10);
 
     private readonly SimulationOptions _simulation = options.Value.Simulation;
 
-    /// <summary>Null when another dump or restore is already running.</summary>
     public async Task<IReadOnlyList<GameDumpRecord>?> DumpAsync(CancellationToken cancellationToken)
+
     {
         if (!maintenance.TryEnter("dump"))
             return null;
-
         try
         {
             var waited = await WaitUntilWorkersIdleAsync(cancellationToken).ConfigureAwait(false);
@@ -68,24 +56,24 @@ public sealed class GamePersistence(
                     records.Add(session.BuildDumpRecord());
                 }
             }
-
             logger.LogInformation(
                 "Dump taken: {GameCount} game(s), queue idle after {WaitedMs} ms",
                 records.Count,
+
                 waited);
+
             return records;
+
         }
         finally
         {
             maintenance.Exit();
         }
-    }
 
+    }
     public RestoreOutcome Restore(IReadOnlyList<GameDumpRecord> records)
     {
         ArgumentNullException.ThrowIfNull(records);
-
-        // Everything is validated before anything is registered: a broken dump changes nothing.
         var plans = new List<(string GameId, GameSessionSpec Spec, RestoredGameState State)>();
         var skipped = 0;
         var rejections = new List<RestoreRejection>();
@@ -94,22 +82,21 @@ public sealed class GamePersistence(
             var record = records[index];
             if (record is null)
             {
+
                 rejections.Add(new RestoreRejection(index, "Record is null."));
                 continue;
             }
-
             if (registry.Exists(record.GameId))
             {
                 skipped++;
                 continue;
             }
-
             if (!GameDumpReader.TryBuildPlan(record, _simulation, out var spec, out var state, out var error))
             {
                 rejections.Add(new RestoreRejection(index, error));
                 continue;
-            }
 
+            }
             plans.Add((record.GameId, spec, state));
         }
 
@@ -118,15 +105,14 @@ public sealed class GamePersistence(
             logger.LogWarning("Restore rejected: {Count} invalid record(s)", rejections.Count);
             return new RestoreOutcome(RestoreStatus.Rejected, rejections, null);
         }
-
         if (!maintenance.TryEnter("restore"))
             return new RestoreOutcome(RestoreStatus.Busy, [], null);
-
         try
         {
             var restored = 0;
             foreach (var (gameId, spec, state) in plans)
             {
+
                 if (registry.TryRegisterRestoredGame(gameId, spec, state))
                     restored++;
                 else
@@ -138,23 +124,23 @@ public sealed class GamePersistence(
                 restored,
                 skipped);
             return new RestoreOutcome(RestoreStatus.Restored, [], new RestoreCounts(restored, skipped));
+
         }
         finally
+
         {
             maintenance.Exit();
         }
     }
-
-    /// <summary>A worker is idle when nothing waits in its buffer and it finished every command it took.</summary>
     public bool AreWorkersIdle()
+
     {
         var queued = queue.GetPartitionStats();
+
         if (queued.Any(p => p.Depth > 0))
             return false;
-
         return workers.GetPartitionStats().All(w => queued[w.Index].EnqueuedTotal == w.ProcessedTotal);
     }
-
     private async Task<long> WaitUntilWorkersIdleAsync(CancellationToken cancellationToken)
     {
         var started = Environment.TickCount64;
@@ -162,41 +148,34 @@ public sealed class GamePersistence(
         {
             var elapsed = Environment.TickCount64 - started;
             if (elapsed >= (long)IdleTimeout.TotalMilliseconds)
+
             {
                 logger.LogWarning(
                     "Queue still busy after {TimeoutMs} ms before a dump; each game is dumped under its own gate",
                     (long)IdleTimeout.TotalMilliseconds);
                 return elapsed;
             }
-
             await Task.Delay(IdlePollInterval, cancellationToken).ConfigureAwait(false);
         }
-
         return Environment.TickCount64 - started;
     }
 }
 
-/// <summary>
-/// Turns one dump record into a session spec and a restored state, validating it on the way.
-/// Lenient on purpose: a hand-written record may omit everything except the ids, and gets
-/// default rules and full-health ships; anything that is present must be well-formed.
-/// </summary>
 public static class GameDumpReader
 {
     private const int MaxIdLength = 128;
-
     public static bool TryBuildPlan(
         GameDumpRecord game,
         SimulationOptions defaults,
+
         [NotNullWhen(true)] out GameSessionSpec? spec,
         [NotNullWhen(true)] out RestoredGameState? state,
+
         [NotNullWhen(false)] out string? error)
     {
         error = Validate(game, defaults, out spec, out state);
         return error is null;
     }
-
-    /// <summary>Returns the error text of the record, or null when the record is valid.</summary>
     private static string? Validate(
         GameDumpRecord game,
         SimulationOptions defaults,
@@ -210,47 +189,44 @@ public static class GameDumpReader
         if (EntityKey.IsKeyText(game.GameId))
             return "gameId must not look like a key ('g.<16 hex>').";
         if (game.Participants is not { Length: > 0 })
+
             return "participants must list at least one player.";
         if (game.Participants.Any(IsBadId) || game.Participants.Any(EntityKey.IsKeyText))
+
             return "participant names must be non-empty strings of at most 128 printable characters and must not look like keys.";
         if (game.Participants.Distinct(StringComparer.Ordinal).Count() != game.Participants.Length)
             return "participants must be unique.";
         if (game.Ships is not { Length: > 0 })
+
             return "ships must list at least one ship.";
-
         var participants = game.Participants;
-
-        // Fleet layout: each participant's ships from the dump, its default ship (named after it) first.
         var fleetShips = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var participant in participants)
         {
             var shipIds = game.Ships.Where(s => s.Username == participant).Select(s => s.ShipId).ToList();
             if (shipIds.Count == 0)
                 return $"participant '{participant}' has no ship.";
+
             if (shipIds.Count > GameRulesAdapter.MaxShipsPerParticipant)
                 return $"participant '{participant}' has {shipIds.Count} ships; at most {GameRulesAdapter.MaxShipsPerParticipant} are allowed.";
-
             var defaultIndex = shipIds.FindIndex(id => string.Equals(id, participant, StringComparison.Ordinal));
             if (defaultIndex < 0)
                 return $"every participant needs a ship named after it; '{participant}' has none.";
             if (defaultIndex > 0)
                 (shipIds[0], shipIds[defaultIndex]) = (shipIds[defaultIndex], shipIds[0]);
-
             fleetShips[participant] = shipIds;
         }
-
         EffectiveGameRules rules;
+
         if (game.Rules is { } dumpedRules)
         {
             var rulesError = TryReadRules(dumpedRules, fleetShips, out var dumpedEffective);
             if (rulesError is not null)
                 return rulesError;
-
             rules = dumpedEffective!;
         }
         else
         {
-            // Defaults, resolved once for the fleet's default ship ids and re-keyed to the dump's ids.
             var counts = fleetShips.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
             var byDefaultIds = GameRulesAdapter.BuildSpec(game.GameId, participants, GameRules.Empty, defaults, false, false, counts).EffectiveRules;
             var perShip = new Dictionary<string, EffectiveShipRules>(StringComparer.Ordinal);
@@ -261,12 +237,12 @@ public static class GameDumpReader
                     perShip[shipIds[slot]] = byDefaultIds.ForShip(slot == 0 ? participant : $"{participant}-{slot + 1}");
                 }
             }
-
             rules = byDefaultIds with { Ships = perShip };
         }
-
         var shipStates = new List<RestoredShipState>(game.Ships.Length);
+
         var shipIdsSeen = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var ship in game.Ships)
         {
             if (IsBadId(ship.ShipId) || !shipIdsSeen.Add(ship.ShipId))
@@ -283,6 +259,7 @@ public static class GameDumpReader
             var hp = ship.Hp ?? maxHp;
             if (maxHp <= 0 || hp < 0 || hp > maxHp || ship.Score < 0)
                 return $"ship '{ship.ShipId}' has an impossible state: hp {hp}, max_hp {maxHp}, score {ship.Score}.";
+
             if (ship.Fuel < 0 || ship.MaxFuel < 0 || ship.Fuel > ship.MaxFuel)
                 return $"ship '{ship.ShipId}' has an impossible fuel state: fuel {ship.Fuel}, max_fuel {ship.MaxFuel}.";
 
@@ -292,6 +269,7 @@ public static class GameDumpReader
                 At(ship.Position, 0),
                 At(ship.Position, 1),
                 At(ship.Velocity, 0),
+
                 At(ship.Velocity, 1),
                 angle,
                 ship.IsActive,
@@ -302,20 +280,20 @@ public static class GameDumpReader
                 ship.MaxFuel,
                 ship.LastFireTick));
         }
-
         var projectileStates = new List<RestoredProjectileState>();
         var projectileIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var projectile in game.Projectiles ?? [])
         {
             if (IsBadId(projectile.Id) || !projectileIds.Add(projectile.Id))
+
                 return $"projectile id '{projectile.Id}' is empty, too long or repeated.";
             if (projectile.Owner is null || !participants.Contains(projectile.Owner, StringComparer.Ordinal))
+
                 return $"projectile '{projectile.Id}' is owned by '{projectile.Owner}', who is not a participant.";
             if (!IsPair(projectile.Position) || !IsPair(projectile.Velocity))
                 return $"projectile '{projectile.Id}' has a malformed position or velocity; expected [x, y].";
             if (projectile.Damage < 0)
                 return $"projectile '{projectile.Id}' has a negative damage.";
-
             projectileStates.Add(new RestoredProjectileState(
                 projectile.Id,
                 projectile.Owner,
@@ -323,10 +301,10 @@ public static class GameDumpReader
                 At(projectile.Position, 1),
                 At(projectile.Velocity, 0),
                 At(projectile.Velocity, 1),
+
                 projectile.RemainingTicks,
                 projectile.Damage));
         }
-
         var tick = game.Tick ?? 0;
         var version = game.Version ?? 0;
         if (tick < 0 || version < 0)
@@ -335,26 +313,22 @@ public static class GameDumpReader
         var status = game.Status ?? "in_progress";
         if (status is not ("in_progress" or "finished"))
             return $"status '{status}' is not one of 'in_progress', 'finished'.";
-
         var winner = string.IsNullOrEmpty(game.WinnerUsername) ? null : game.WinnerUsername;
         if (winner is not null && !participants.Contains(winner, StringComparer.Ordinal))
             return $"winner_username '{winner}' is not a participant.";
-
         spec = new GameSessionSpec(game.GameId, participants, fleetShips, rules, false, false);
         state = new RestoredGameState(tick, version, status == "finished", winner, game.AutoTick, shipStates, projectileStates);
         return null;
     }
-
-    /// <summary>Reads the dumped rules; returns the error text, or null with the rules set.</summary>
     private static string? TryReadRules(
         GameDumpRules dumped,
         IReadOnlyDictionary<string, IReadOnlyList<string>> fleetShips,
         out EffectiveGameRules? rules)
     {
         rules = null;
+
         if (dumped.Ships is not { Count: > 0 })
             return "rules.ships must list the rules of every ship.";
-
         if (dumped.TickIntervalMilliseconds < 1 ||
             dumped.ArenaHalfWidth < 1 ||
             dumped.ArenaHalfHeight < 1 ||
@@ -364,38 +338,38 @@ public static class GameDumpReader
             dumped.Projectile.Damage < 0 ||
             dumped.Projectile.TtlTicks < 0)
             return "rules are incomplete or out of range.";
-
         var perShip = new Dictionary<string, EffectiveShipRules>(StringComparer.Ordinal);
+
         foreach (var (_, shipIds) in fleetShips)
         {
             foreach (var shipId in shipIds)
             {
                 if (!dumped.Ships.TryGetValue(shipId, out var shipRules) || shipRules is null)
                 return $"rules.ships has no entry for ship '{shipId}'.";
-
                 if (shipRules.InitialHp < 1 || shipRules.FireCooldownTicks < 0 || shipRules.BurnPerMove < 0 || shipRules.InitialFuel < 0)
                 return $"rules of ship '{shipId}' are out of range.";
-
                 if ((shipRules.SpawnX is null) != (shipRules.SpawnY is null))
                 return $"rules of ship '{shipId}': spawn_x and spawn_y go together.";
-
                 if (shipRules.SpawnX is int spawnX &&
+
                     (Math.Abs((long)spawnX) >= dumped.ArenaHalfWidth ||
                      Math.Abs((long)shipRules.SpawnY!.Value) >= dumped.ArenaHalfHeight))
                 return $"rules of ship '{shipId}': spawn point ({spawnX}, {shipRules.SpawnY}) is outside the arena.";
-
                 perShip[shipId] = new EffectiveShipRules(
+
                     shipRules.InitialHp,
                     shipRules.FireCooldownTicks,
                     dumped.FuelEnabled ? shipRules.InitialFuel : null,
+
                     shipRules.BurnPerMove,
                     shipRules.SpawnX,
                     shipRules.SpawnY,
+
                     shipRules.SpawnAngle);
             }
         }
-
         rules = new EffectiveGameRules(
+
             dumped.TickIntervalMilliseconds,
             dumped.ArenaHalfWidth,
             dumped.ArenaHalfHeight,
@@ -408,11 +382,8 @@ public static class GameDumpReader
 
     private static bool IsBadId(string? value) =>
         string.IsNullOrWhiteSpace(value) || value.Length > MaxIdLength || value.Any(char.IsControl);
-
     private static bool IsPair(int[]? value) => value is null || value.Length == 2;
-
     private static int At(int[]? value, int index) => value is { Length: 2 } ? value[index] : 0;
-
     private static bool TryReadAngle(string? text, out Angle angle)
     {
         angle = new Angle(0, 8);
@@ -426,9 +397,11 @@ public static class GameDumpReader
             denominator == 0)
         {
             return false;
-        }
 
+        }
         angle = new Angle(numerator, denominator);
+
         return true;
     }
+
 }

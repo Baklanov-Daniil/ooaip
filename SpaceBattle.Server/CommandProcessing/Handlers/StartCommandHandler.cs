@@ -26,7 +26,7 @@ public sealed class StartCommandHandler(ICommandArgumentParser argumentParser) :
             ship.IsActive = true;
             if (velocity is not null)
             {
-                ship.Velocity = velocity;
+                ship.Velocity = VelocityMath.ClampMagnitude(velocity, CollisionMath.MAX_VEL);
             }
         });
         return true;

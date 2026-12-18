@@ -52,21 +52,19 @@ public sealed class ServerConfigurationTests
         var ready = await client.GetFromJsonAsync<ReadinessResponse>("/ready");
         Assert.NotNull(ready);
         Assert.Equal(3, ready.WorkerCount);
-
-        // Verify custom MaxBodyBytes (128) is enforced, not the default 65536.
         var tooBig = await client.PostAsync("/command", new StringContent(new string('a', 150), Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, tooBig.StatusCode);
 
-        // Verify Kestrel setup applies the configured MaxRequestBodySize from Options.
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, tooBig.StatusCode);
         var kestrelOptions = new KestrelServerOptions();
         new KestrelServerOptionsSetup(Options.Create(options)).Configure(kestrelOptions);
         Assert.Equal(128, kestrelOptions.Limits.MaxRequestBodySize);
-    }
 
+    }
     [Theory]
     [InlineData("Server:Http:Port", "0")]
     [InlineData("Server:Http:Port", "65536")]
     [InlineData("Server:Http:MaxBodyBytes", "0")]
+
     [InlineData("Server:Http:MaxBodyBytes", "-10")]
     [InlineData("Server:Http:ReadTimeoutMilliseconds", "0")]
     [InlineData("Server:Http:MaxConcurrentParsing", "0")]
@@ -99,46 +97,30 @@ public sealed class ServerConfigurationTests
                 [key] = invalidValue
             },
             services => services.AddSingleton<ILoggerProvider>(loggerProvider));
-
         var ex = Record.Exception(() => factory.CreateClient());
-
-        // Startup must be refused. Known framework race in Mvc.Testing's deferred host: when the
-        // entry point's startup fails, HostingAbstractionsHostExtensions.RunAsync disposes the host
-        // in its finally-block while the test thread reads host.Services inside DeferredHost.StartAsync,
-        // so the surfaced exception is either the real validation error or ObjectDisposedException
-        // (not fixed as of Microsoft.AspNetCore.Mvc.Testing 10.0.15). ObjectDisposedException can
-        // only mean "startup failed" here, because a host that starts successfully is never disposed
-        // while CreateClient is still running.
         Assert.NotNull(ex);
         Assert.True(
             ex is OptionsValidationException or ObjectDisposedException,
             $"Expected startup to fail validation, got: {ex}");
-
-        // The host logs the real startup failure before any disposal, so the actual cause is
-        // deterministically observable through the captured log in both race outcomes.
         Assert.Contains(loggerProvider.Entries, e => e.Exception is OptionsValidationException);
     }
-
     [Fact]
     public void InvalidQueueFullPolicyStringPreventsServerStartup()
     {
         var loggerProvider = new CapturingLoggerProvider();
+
         using var factory = new CustomConfigServerFactory(
+
             new Dictionary<string, string?>
             {
                 ["Server:Queue:FullPolicy"] = "DropSilently"
             },
             services => services.AddSingleton<ILoggerProvider>(loggerProvider));
-
         var ex = Record.Exception(() => factory.CreateClient());
-
-        // Same deferred-host race as above: the surfaced exception is either the binding error
-        // itself or ObjectDisposedException (both mean "startup was refused").
         Assert.NotNull(ex);
         Assert.True(
             ex is InvalidOperationException or ObjectDisposedException,
             $"Expected startup to fail with invalid Queue:FullPolicy, got: {ex}");
-
         Assert.Contains(loggerProvider.Entries, e => e.Exception is InvalidOperationException);
     }
 }

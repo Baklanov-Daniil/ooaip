@@ -18,10 +18,10 @@ namespace SpaceBattle.Lib.Tests
             var commands = new ICommand[] { Mock.Of<ICommand>() };
 
             register.Execute();
-            
+
             var command = Ioc.Resolve<ICommand>("Commands.Macro", new object[] { commands });
 
-            Assert.NotNull(command);    
+            Assert.NotNull(command);
         }
         public void Dispose()
         {

@@ -7,17 +7,12 @@ using SpaceBattle.Server.Health;
 using SpaceBattle.Server.Queues;
 
 namespace SpaceBattle.Server.Workers;
-
-/// <summary>
-/// Background hosted service that consumes commands from ICommandQueueConsumer.
-/// Launches one async consumer per partition so each game's commands execute sequentially
-/// while different partitions execute concurrently.
-/// </summary>
 public sealed class CommandWorkerService(
     ICommandQueueConsumer queue,
     ICommandProcessor processor,
     ICommandStatusWriter statusWriter,
     IGameJournalWriter journal,
+
     IReadinessReporter readiness,
     IWorkerDiagnosticsReporter workerDiagnostics,
     IOptions<ServerOptions> options,
@@ -26,7 +21,6 @@ public sealed class CommandWorkerService(
 {
     private readonly TimeSpan _shutdownDrainTimeout =
         TimeSpan.FromMilliseconds(options.Value.Workers.ShutdownDrainTimeoutMilliseconds);
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var partitionCount = queue.PartitionCount;
@@ -34,18 +28,18 @@ public sealed class CommandWorkerService(
         workerDiagnostics.MarkWorkersStarted();
         readiness.MarkWorkersRunning();
         logger.LogInformation("CommandWorkerService started with {WorkerCount} partition workers", partitionCount);
-
         var workerTasks = new Task[partitionCount];
         for (var partition = 0; partition < partitionCount; partition++)
         {
+
             var partitionIndex = partition;
             workerTasks[partition] = RunPartitionLoopAsync(partitionIndex, stoppingToken);
         }
-
         try
         {
             await Task.WhenAll(workerTasks).ConfigureAwait(false);
         }
+
         finally
         {
             readiness.MarkWorkersStopped();
@@ -58,37 +52,30 @@ public sealed class CommandWorkerService(
         logger.LogInformation(
             "CommandWorkerService stopping; completing queue and draining up to {DrainTimeoutMs} ms",
             _shutdownDrainTimeout.TotalMilliseconds);
-
         readiness.MarkWorkersStopped();
         queue.Complete();
-
         var executeTask = ExecuteTask;
         if (executeTask is not null && !executeTask.IsCompleted)
         {
+
             using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             drainCts.CancelAfter(_shutdownDrainTimeout);
-
             var timeoutTask = WaitForCancellationAsync(drainCts.Token);
             var finished = await Task.WhenAny(executeTask, timeoutTask).ConfigureAwait(false);
-
             if (finished != executeTask)
+
             {
                 logger.LogWarning(
+
                     "Shutdown drain timeout ({DrainTimeoutMs} ms) exceeded; cancelling remaining worker execution",
                     _shutdownDrainTimeout.TotalMilliseconds);
             }
         }
-
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
+
         MarkRemainingAsCancelled();
     }
 
-    /// <summary>
-    /// One worker per partition. A partition stopped by an administrator gets its channel
-    /// completed, so this loop drains what is left, leaves, and then sleeps until the partition is
-    /// started again — then it picks up the new channel and goes on. Only the host's shutdown
-    /// token ends the loop for good.
-    /// </summary>
     private async Task RunPartitionLoopAsync(int partition, CancellationToken stoppingToken)
     {
         while (true)
@@ -105,19 +92,14 @@ public sealed class CommandWorkerService(
 
                 if (stoppingToken.IsCancellationRequested)
                     return;
-
-                // A completed channel here means an administrator stopped the partition. The
-                // whole queue being completed as well, though, is the host shutting down: the
-                // restart signal may already be set (the partition was stopped and started
-                // earlier), and waiting on it would spin the loop hot while StopAsync drains.
                 if (!queue.IsAccepting)
+
                 {
                     logger.LogInformation(
                         "Partition worker {Partition} finished; the server is shutting down",
                         partition);
                     return;
                 }
-
                 logger.LogInformation(
                     "Partition worker {Partition} stopped by administrator after {Processed} command(s); waiting for a restart",
                     partition,
@@ -135,54 +117,60 @@ public sealed class CommandWorkerService(
                 logger.LogCritical(ex, "Unexpected fatal error in partition worker {Partition}", partition);
                 throw;
             }
+
         }
     }
 
     private async Task ProcessSingleCommandAsync(QueuedCommand command, CancellationToken stoppingToken)
     {
         statusWriter.MarkRunning(command.CommandId);
-        journal.Record(command.Envelope.GameId, new GameLogEntry(
-            command.EnqueuedAt,
-            command.Envelope.Username,
-            command.Envelope.Command.Type,
-            command.CommandId,
-            "running",
-            null));
-
         var busyStartedAt = Stopwatch.GetTimestamp();
         var failed = false;
         try
         {
             var result = await processor.ProcessAsync(command, stoppingToken).ConfigureAwait(false);
             var completedAt = timeProvider.GetUtcNow();
+            var target = GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username);
+            var parameters = System.Text.Json.JsonSerializer.Serialize(command.Envelope.Command.Args);
 
             if (result.Succeeded)
             {
                 statusWriter.MarkSucceeded(command.CommandId, result.Snapshot, completedAt);
-                journal.Record(command.Envelope.GameId, new GameLogEntry(
+                if (!command.IsSystemCommand)
+                    journal.Record(command.GameId, new GameLogEntry(
                     completedAt,
                     command.Envelope.Username,
                     command.Envelope.Command.Type,
                     command.CommandId,
                     "succeeded",
-                    null));
+                    null,
+                    target,
+                    command.Envelope.Command.Args.GetRawText(),
+                    command.Sequence,
+                    command.Partition));
                 if (command.IsSystemCommand)
                 {
+                    journal.ServerLine(
+                        $"system command succeeded game={command.GameId} type={command.Envelope.Command.Type} args={parameters} id={command.CommandId} seq={command.Sequence} worker=#{command.Partition}");
                     logger.LogDebug(
                         "System command {CommandType} ({CommandId}) succeeded for game {GameId} on partition {Partition}",
                         command.Envelope.Command.Type,
                         command.CommandId,
-                        command.Envelope.GameId,
+                        command.GameId,
                         command.Partition);
                 }
                 else
                 {
                     logger.LogInformation(
-                        "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) succeeded on partition {Partition}",
+                        "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) succeeded on partition {Partition}",
                         command.CommandId,
                         command.Sequence,
-                        command.Envelope.GameId,
+                        command.GameId,
+
+                        command.Envelope.Username,
+                        target,
                         command.Envelope.Command.Type,
+                        parameters,
                         command.Partition);
                 }
             }
@@ -191,25 +179,44 @@ public sealed class CommandWorkerService(
                 failed = true;
                 var reason = result.ErrorMessage ?? "Command execution failed.";
                 statusWriter.MarkFailed(command.CommandId, reason, completedAt);
-                journal.Record(command.Envelope.GameId, new GameLogEntry(
+                if (!command.IsSystemCommand)
+                    journal.Record(command.GameId, new GameLogEntry(
                     completedAt,
                     command.Envelope.Username,
                     command.Envelope.Command.Type,
                     command.CommandId,
                     "failed",
-                    reason));
+                    reason,
+                    target,
+                    command.Envelope.Command.Args.GetRawText(),
+                    command.Sequence,
+                    command.Partition));
                 logger.LogWarning(
-                    "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) failed on partition {Partition}: {Reason}",
+                    "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) failed on partition {Partition}: {Reason}",
                     command.CommandId,
                     command.Sequence,
-                    command.Envelope.GameId,
+                    command.GameId,
+                    command.Envelope.Username,
+                    target,
                     command.Envelope.Command.Type,
+                    parameters,
                     command.Partition,
                     reason);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+            journal.Record(command.GameId, new GameLogEntry(
+                timeProvider.GetUtcNow(),
+                command.Envelope.Username,
+                command.Envelope.Command.Type,
+                command.CommandId,
+                "cancelled",
+                "Server stopped before command completed.",
+                GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
+                command.Envelope.Command.Args.GetRawText(),
+                command.Sequence,
+                command.Partition));
             statusWriter.MarkCancelled(
                 command.CommandId,
                 "Server stopped before command completed.",
@@ -217,14 +224,30 @@ public sealed class CommandWorkerService(
             logger.LogWarning(
                 "Command {CommandId} (seq={Sequence}, game={GameId}) cancelled due to server shutdown",
                 command.CommandId,
+
                 command.Sequence,
-                command.Envelope.GameId);
+                command.GameId);
             throw;
         }
         catch (Exception ex)
+
         {
             failed = true;
+            journal.Record(command.GameId, new GameLogEntry(
+                timeProvider.GetUtcNow(),
+                command.Envelope.Username,
+
+                command.Envelope.Command.Type,
+                command.CommandId,
+                "failed",
+                "Command processing failed due to an internal error.",
+                GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
+
+                command.Envelope.Command.Args.GetRawText(),
+                command.Sequence,
+                command.Partition));
             statusWriter.MarkFailed(
+
                 command.CommandId,
                 "Command processing failed due to an internal error.",
                 timeProvider.GetUtcNow());
@@ -233,42 +256,41 @@ public sealed class CommandWorkerService(
                 "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) threw an unhandled exception on partition {Partition}; worker continuing",
                 command.CommandId,
                 command.Sequence,
-                command.Envelope.GameId,
+
+                command.GameId,
                 command.Envelope.Command.Type,
                 command.Partition);
         }
         finally
         {
-            // Worker utilization accounting for the admin panel.
             workerDiagnostics.ReportProcessed(
                 command.Partition,
                 Stopwatch.GetElapsedTime(busyStartedAt),
                 failed);
         }
     }
-
     private void MarkRemainingAsCancelled()
     {
         var remaining = queue.DrainRemaining();
         if (remaining.Count == 0)
             return;
-
         var now = timeProvider.GetUtcNow();
         foreach (var command in remaining)
         {
             statusWriter.MarkCancelled(command.CommandId, "Server stopped before command could be processed.", now);
         }
-
         logger.LogWarning(
             "Marked {CancelledCount} unprocessed queued command(s) as cancelled during shutdown",
             remaining.Count);
     }
-
+    private static string GetCommandTarget(System.Text.Json.JsonElement args, string username) =>
+        args.ValueKind == System.Text.Json.JsonValueKind.Object && args.TryGetProperty("ship_id", out var shipId)
+            ? shipId.ToString()
+            : username;
     private static Task WaitForCancellationAsync(CancellationToken token)
     {
         if (token.IsCancellationRequested)
             return Task.CompletedTask;
-
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registration = token.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), tcs);
         tcs.Task.ContinueWith(
@@ -277,7 +299,6 @@ public sealed class CommandWorkerService(
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
-
         return tcs.Task;
     }
 }

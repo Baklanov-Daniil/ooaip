@@ -3,18 +3,12 @@ using SpaceBattle.Server.Contracts;
 using SpaceBattle.Server.Games;
 
 namespace SpaceBattle.Server.CommandProcessing.Handlers;
-
-/// <summary>
-/// Fire records a fire intent: the projectile parameters come from this game's rules
-/// (SimulationOptions defaults or the uploaded rules file). The projectile itself spawns
-/// on the next tick inside GameSession.StepTick, together with the final cooldown check.
-/// </summary>
 public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : IGameCommandHandler
 {
     public string CommandType => "Fire";
-
     public bool TryCreateCommand(
         GameSession session,
+
         PlayerShip ship,
         CommandPayload payload,
         out SpaceBattle.Lib.ICommand? command,
@@ -22,22 +16,21 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
     {
         command = null;
         error = null;
-
         if (!this.ShipCanAcceptIntents(session, ship))
+
         {
             error = "Ship is destroyed or match has already finished.";
             return false;
         }
-
         var cooldown = session.Rules.ForShip(ship.ShipId).FireCooldownTicks;
         if (cooldown > 0 &&
             session.Tick > 0 &&
             session.Tick - ship.LastFireTick < cooldown)
         {
+
             error = "Weapons are cooling down.";
             return false;
         }
-
         if (!argumentParser.TryParseOptionalDirection(payload.Args, out var customDir, out error))
             return false;
 
@@ -49,6 +42,7 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
             if (dx == 0 && dy == 0)
             {
                 error = "Fire direction vector cannot be [0, 0].";
+
                 return false;
             }
 
@@ -58,38 +52,34 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
         {
             projectileVelocity = VelocityFromAngle(ship.CurrentAngle, session.Rules.Projectile.Speed);
         }
-
         command = new DelegateCommand(() => ship.PendingFireVelocity = projectileVelocity);
         return true;
     }
-
     private static Vector NormalizeDirection(int dx, int dy, int speed)
+
     {
         var length = Math.Sqrt(dx * dx + dy * dy);
         var vx = (int)Math.Round(dx / length * speed);
         var vy = (int)Math.Round(dy / length * speed);
         if (vx == 0 && vy == 0)
         {
+
             vx = Math.Sign(dx) * speed;
             vy = Math.Sign(dy) * speed;
         }
 
         return new Vector(vx, vy);
     }
-
     private static Vector VelocityFromAngle(Angle angle, int speed)
     {
-        // The angle is an exact fraction a/b (a full turn = 1); converting to radians is the
-        // only approximation and lives in one place, inside the angle itself.
         var rad = angle.ToRadians();
-
         var vx = (int)Math.Round(Math.Cos(rad) * speed);
         var vy = (int)Math.Round(Math.Sin(rad) * speed);
         if (vx == 0 && vy == 0)
         {
             vx = speed;
         }
-
         return new Vector(vx, vy);
+
     }
 }

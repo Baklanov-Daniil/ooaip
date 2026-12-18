@@ -22,8 +22,6 @@ public sealed class UnhandledExceptionMiddleware(
         }
         catch (BadHttpRequestException ex)
         {
-            // A body that cannot be read as JSON (e.g. a string where a number is expected)
-            // is a client error, not a server failure.
             logger.LogWarning(
                 "Request {Method} {Path} rejected: unreadable request body ({Message})",
                 context.Request.Method,
@@ -47,11 +45,11 @@ public sealed class UnhandledExceptionMiddleware(
                 context.Request.Method,
                 context.Request.Path,
                 context.TraceIdentifier);
-
             if (!context.Response.HasStarted)
             {
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 await context.Response.WriteAsJsonAsync(
+
                     new ErrorResponse("Internal server error"),
                     CancellationToken.None);
             }

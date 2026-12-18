@@ -12,4 +12,8 @@ public sealed record QueuedCommand(
     int Partition,
     CommandEnvelope Envelope,
     DateTimeOffset EnqueuedAt,
-    bool IsSystemCommand = false);
+    bool IsSystemCommand = false,
+    string? CanonicalGameId = null)
+{
+    public string GameId => CanonicalGameId ?? Envelope.GameId;
+}

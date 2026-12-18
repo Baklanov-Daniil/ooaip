@@ -101,17 +101,21 @@ Server__Http__Port=5090 Server__Queue__FullPolicy=Wait dotnet run --project Spac
   "game_id": "match-42",
   "command": {
     "type": "Move",
-    "args": { "velocity": [3, -2] }
+    "args": { "speed": 4, "angle": 315 }
   }
 }
 ```
 
 Поддерживаемые типы команд (`command.type`):
-- `Start` — активирует корабль, опционально задаёт `velocity: [dx, dy]` или `dx`/`dy`;
-- `Move` — выполняет `SpaceBattle.Lib.MoveCommand`, опционально обновляя `velocity`;
+- `Start` — активирует корабль, опционально задавая `speed` (модуль) и `angle` (градусы, 0° — +X);
+- `Move` — записывает намерение движения, опционально задавая `speed` и `angle`;
+- `Thrust` — задаёт модуль скорости и её направление через `speed`/`angle`;
 - `Rotate` — выполняет `SpaceBattle.Lib.RotateCommand`, опционально задавая `delta` (в восьмых долях) или `numerator`/`denominator`;
 - `Stop` — останавливает корабль и обнуляет скорость;
 - `NoOp` — выполняет `SpaceBattle.Lib.NullCommand`.
+
+Для обратной совместимости `velocity: [dx, dy]` и пара `dx`/`dy` также принимаются как
+старый декартов формат; для новых клиентов используйте `speed` + `angle`.
 
 Ответ `202 Accepted` (заголовок `Location: /commands/{command_id}`) подтверждает **только приём и постановку в очередь**, а не завершение команды:
 

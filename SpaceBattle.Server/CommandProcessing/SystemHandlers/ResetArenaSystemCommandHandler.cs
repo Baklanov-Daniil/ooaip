@@ -19,9 +19,8 @@ public sealed class ResetArenaSystemCommandHandler : ISystemCommandHandler
         {
             enableAutoTick = autoTickProp.GetBoolean();
         }
-
-        // Per-game rules (defaults or the uploaded rules file) live inside the session.
         session.ResetArena(enableAutoTick);
+
         return true;
     }
 }

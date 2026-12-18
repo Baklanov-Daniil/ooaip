@@ -21,7 +21,7 @@ public class AdapterBuilder : IBuilder
         }{{ end }}
     }";
     private Template _template;
-    
+
     private IList<PropertyInfo> _props = new List<PropertyInfo>();
 
     public AdapterBuilder(Type type1, Type type2)

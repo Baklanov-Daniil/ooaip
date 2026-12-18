@@ -52,43 +52,42 @@ public sealed class StrictJsonMiddleware(
             {
                 throw new JsonException("Required string fields must be non-empty.");
             }
-
-            // Clone args so the JsonElement remains valid after JsonDocument is disposed.
             var envelope = new CommandEnvelope(
+
                 username,
                 gameId,
                 new CommandPayload(commandType, argsElement.Clone()));
-
             State(context).Envelope = envelope;
         }
+
         catch (JsonException)
         {
             logger.LogWarning("Rejected {Method} {Path}: invalid strict JSON command", context.Request.Method, context.Request.Path);
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Invalid strict JSON command");
             return;
         }
-
         await Next(context);
     }
 
     private static void RequireObject(JsonElement element, string name)
     {
+
         if (element.ValueKind != JsonValueKind.Object)
             throw new JsonException($"{name} must be a JSON object.");
     }
-
     private static void RequireExactProperties(JsonElement element, params string[] expectedNames)
     {
+
         var expected = new HashSet<string>(expectedNames, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-
         foreach (var property in element.EnumerateObject())
         {
+
             if (!expected.Contains(property.Name) || !seen.Add(property.Name))
                 throw new JsonException($"Unexpected or duplicate property '{property.Name}'.");
         }
-
         if (seen.Count != expected.Count)
             throw new JsonException("Missing required property.");
+
     }
 }

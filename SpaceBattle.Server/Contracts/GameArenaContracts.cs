@@ -20,10 +20,9 @@ public sealed record ArenaShipSnapshot(
     [property: JsonPropertyName("fuel")] int? Fuel = null,
     [property: JsonPropertyName("max_fuel")] int? MaxFuel = null)
 {
-    /// <summary>Heading numerator (a) of the exact fraction a/b; full turn = 1. Already reduced.</summary>
+    [JsonPropertyName("speed")] public double Speed { get; init; }
+    [JsonPropertyName("velocity_angle_degrees")] public double? VelocityAngleDegrees { get; init; }
     [JsonPropertyName("angle_num")] public int AngleNumerator { get; init; }
-
-    /// <summary>Heading denominator (b) of the exact fraction a/b; positive, already reduced.</summary>
     [JsonPropertyName("angle_den")] public int AngleDenominator { get; init; }
 }
 
@@ -56,24 +55,20 @@ public sealed record GameStateSnapshot(
     [property: JsonPropertyName("projectiles")] IReadOnlyList<ProjectileSnapshot> Projectiles,
     [property: JsonPropertyName("events")] IReadOnlyList<GameEventSnapshot> Events)
 {
-    /// <summary>Key of the game ("g.…"), assigned once at registration; may be sent instead of game_id.</summary>
     [JsonPropertyName("game_key")] public string GameKey { get; init; } = "";
-
-    /// <summary>Canonical username → user key ("u.…"); a key may be sent instead of username.</summary>
     [JsonPropertyName("user_keys")] public IReadOnlyDictionary<string, string>? UserKeys { get; init; }
 }
-
 public sealed record CreateGameRequest(
+
     [property: JsonPropertyName("game_id")] string? GameId,
     [property: JsonPropertyName("participants")] string[]? Participants,
     [property: JsonPropertyName("auto_tick")] bool AutoTick = false,
+
     [property: JsonPropertyName("arena_spawn")] bool ArenaSpawn = true,
     [property: JsonPropertyName("rules")] string? Rules = null,
     [property: JsonPropertyName("fleet")] Dictionary<string, int>? Fleet = null,
     [property: JsonPropertyName("fleet_size")] int? FleetSize = null);
-
 public sealed record ResetArenaRequest(
     [property: JsonPropertyName("auto_tick")] bool AutoTick = true);
-
 public sealed record MigrateGameRequest(
     [property: JsonPropertyName("partition")] int Partition);

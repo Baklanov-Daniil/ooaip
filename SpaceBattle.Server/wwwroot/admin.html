@@ -203,12 +203,9 @@
     }
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: rgba(56, 189, 248, 0.05); }
-
-    /* Завершённые игры в таблице разделов игр приглушены фоном (правки 18.12 №8). */
     tr.game-finished td { background: rgba(100, 116, 139, 0.10); color: var(--muted); }
-    tr.game-finished:hover td { background: rgba(100, 116, 139, 0.16); }
 
-    /* Кнопки строки игры переносятся на вторую строку, чтобы таблица помещалась на экране. */
+    tr.game-finished:hover td { background: rgba(100, 116, 139, 0.16); }
     td.game-actions { white-space: normal; min-width: 250px; max-width: 290px; }
     td.game-actions > * { margin: 2px 4px 2px 0; vertical-align: middle; }
     select.migrate { max-width: 110px; }
@@ -217,12 +214,12 @@
       width: 130px;
       height: 8px;
       background: #1b2547;
+
       border-radius: 999px;
       overflow: hidden;
       display: inline-block;
       vertical-align: middle;
       margin-right: 7px;
-      /* дорожка всегда видна как «полоска», даже при нуле */
       box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
     }
     .bar-fill {
@@ -233,39 +230,38 @@
     }
     .bar-fill.hot { background: linear-gradient(90deg, #d97706, #fbbf24); }
     .bar-fill.full { background: linear-gradient(90deg, #b91c1c, #ef4444); }
-
     .badge {
       display: inline-block;
       padding: 1px 6px;
       border-radius: 4px;
       font-size: 10.5px;
       font-weight: 700;
+
       text-transform: uppercase;
     }
     .b-ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
     .b-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
     .b-part { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
     .b-done { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
-
     .muted { color: var(--muted); }
     .ok { color: #4ade80; }
     .err { color: #fca5a5; }
-
     .hint { padding: 10px 14px; color: var(--muted); font-size: 12px; }
-
     @media (max-width: 640px) {
       main { padding: 10px; }
+
       .url-bar input { width: 130px; }
     }
   </style>
+
 </head>
+
 <body>
   <header>
     <div class="brand">
       <span id="statusDot" class="status-dot"></span>
       <span>SpaceBattle.Server — Админ-панель воркеров</span>
     </div>
-
     <div class="metrics">
       <div class="pill">Ready: <strong id="mReady">—</strong></div>
       <div class="pill">Workers: <strong id="mWorkers">—</strong></div>
@@ -279,14 +275,15 @@
       <button class="small" onclick="refresh(true)">Обновить</button>
       <button class="small battle" onclick="openPage('/')">⚔️ На арену</button>
     </div>
-  </header>
 
+  </header>
   <main>
     <section class="card">
       <div class="card-header">
         <span class="card-title">Воркеры и очереди команд</span>
         <span class="muted" style="font-size:11px;">текущая глубина очереди, загруженность и статистика обработки на каждую партицию; «Стоп» останавливает только этот воркер</span>
       </div>
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -307,13 +304,13 @@
         </table>
       </div>
     </section>
-
     <section class="card">
       <div class="card-header">
         <span class="card-title">Состояние игр</span>
         <span class="muted" style="font-size:11px;">каждая живая игра: текущий тик, сколько её команд ждёт в очереди (при остановленных тиках они копятся здесь), статус</span>
       </div>
       <div class="table-wrap">
+
         <table>
           <thead>
             <tr>
@@ -330,13 +327,13 @@
         </table>
       </div>
     </section>
-
     <section class="card">
       <div class="card-header">
         <span class="card-title">Игры по воркерам</span>
         <div class="actions">
           <button class="small" onclick="downloadDump()">⬇ Скачать дамп</button>
           <label class="small upload">⬆ Восстановить из файла
+
             <input id="restoreFile" type="file" accept="application/json,.json" onchange="restoreFromFile(this)" />
           </label>
           <button class="small" onclick="downloadServerLog()" title="Последние строки журнала сервера (по всем играм)">⬇ Лог сервера</button>
@@ -366,13 +363,13 @@
       </div>
       <div id="dumpStatus" class="hint" hidden></div>
     </section>
-
     <section class="card">
       <div class="card-header">
         <span class="card-title">Журнал миграций</span>
         <span class="muted" style="font-size:11px;">последние переносы игр между воркерами (в памяти сервера, до 100 записей)</span>
       </div>
       <div class="table-wrap">
+
         <table>
           <thead>
             <tr>
@@ -390,68 +387,58 @@
         </table>
       </div>
     </section>
-
     <div class="hint">
       Страница автоматически опрашивает <code>GET /admin/state</code> и <code>GET /admin/games/state</code> раз в секунду.
       «Глубина очереди» — сколько команд ждёт в буфере воркера (с полосой заполненности);
       «Активность» — сколько команд/сек воркер обработал за последние 5 секунд (полоска — относительно 50 cmd/s); «Поступило / Обработано» — счётчики команд воркера.
       «Состояние игр» — тик каждой игры и глубина очереди её команд (при остановленных тиках команды копятся и видны здесь).
       Остановка воркера с играми: «Ост. с переносом» переезд игр на самый свободный воркер, «Ост. с паузой» — игры остаются в реестре с выключенными тиками.
+
       «+ Создать игру» — шаблонная игра (2 участника, стандартное поле), не чаще раза в секунду.
     </div>
   </main>
-
   <script>
     const baseUrlInput = document.getElementById('baseUrl');
     if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
       baseUrlInput.value = window.location.origin;
     } else {
       baseUrlInput.value = 'http://localhost:5080';
+
     }
-
-    // Выбранный в списке воркер для переноса каждой игры — сохраняется между перерисовками таблицы.
     const migrationTargets = new Map();
-
     function apiBase() {
       return baseUrlInput.value.trim().replace(/\/+$/, '');
     }
-
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
 
-    // Все переходы на другие страницы открываются в новой вкладке: панель администратора
-    // (и её опрос состояния раз в секунду) остаётся открытой.
     function openPage(url) {
       window.open(url, '_blank');
-    }
 
+    }
     function fmtTime(iso) {
       if (!iso) return '<span class="muted">—</span>';
       try {
         return new Date(iso).toLocaleTimeString();
+
       } catch {
         return escapeHtml(iso);
       }
-    }
 
+    }
     function queueBar(depth, capacity) {
       const pct = capacity > 0 ? Math.min(100, Math.round((depth / capacity) * 100)) : 0;
       const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
       return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${depth}/${capacity}`;
-    }
 
-    // Полоска «Активность» показывает busy/uptime — при мгновенной обработке она всегда ~0
-    // и выглядит «нерабочей». Вместо неё — «Активность»: команд/сек за последние 5 секунд,
-    // нормировано на 50 cmd/s (типичный максимум одного воркера при 429-лимите ~20 cmd/s от
-    // одного игрока); число рядом печатает реальное значение.
+    }
     function utilBar(throughput) {
       const tps = Math.max(0, Number(throughput) || 0);
       const pct = Math.min(100, Math.round(tps / 50 * 100));
       const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
       return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${tps.toFixed(1)} cmd/s`;
     }
-
     function workerBadge(state) {
       return state === 'stopped'
         ? '<span class="badge b-err">остановлен</span>'
@@ -463,21 +450,18 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body)
+
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`${res.status} ${data.error || 'запрос отклонён'}`);
       return data;
     }
-
-    // Остановка воркера одним действием (ревью 17.12): пустой воркер просто останавливается;
-    // воркер с играми — если есть другой свободный/работающий воркер, игры мигрируют на самый
-    // свободный из них; свободных нет — игры ставятся на паузу и остаются в реестре.
-    // Решение, migrate или pause, принимает сервер (game_action=auto).
     async function stopWorkerSmart(partition) {
       const owned = lastAdmin && lastAdmin.games
         ? lastAdmin.games.filter(g => g.partition === partition).length
         : 0;
       const msg = owned > 0
+
         ? `Остановить воркер #${partition}? Его игры (${owned}) равномерно распределятся по свободным воркерам; если свободных нет — заморозятся и оживут после «Запустить».`
         : `Остановить воркер #${partition}? Он перестанет обрабатывать команды, пока вы не запустите его снова.`;
       if (!confirm(msg)) return;
@@ -487,19 +471,18 @@
           ? `перенесено игр — ${result.games_migrated}`
           : result.games_paused > 0 ? `игр заморожено — ${result.games_paused}` : 'игр не было';
         showDumpStatus(`Воркер #${partition} остановлен (${fate}).`);
+
         await refresh();
       } catch (err) {
         alert('Не удалось остановить воркер #' + partition + ': ' + err);
         await refresh();
       }
     }
-
-    // Создание шаблонной игры (правки 15.12 §2.3): POST /admin/games/create-default —
-    // 2 участника, стандартное поле, обычные корабли. Cooldown 1 c (§5 Риск 3).
     let createDefaultAt = 0;
     async function createDefaultGame() {
       const btn = document.getElementById('createDefaultBtn');
       const now = Date.now();
+
       if (now - createDefaultAt < 1000) return;
       createDefaultAt = now;
       btn.disabled = true;
@@ -513,7 +496,6 @@
         setTimeout(() => { btn.disabled = false; }, Math.max(0, 1000 - (Date.now() - now)));
       }
     }
-
     async function startWorker(partition) {
       try {
         await postJson(`${apiBase()}/admin/workers/${partition}/start`, {});
@@ -522,19 +504,17 @@
         alert('Не удалось запустить воркер #' + partition + ': ' + err);
       }
     }
-
     function renderWorkers(admin) {
       const body = document.getElementById('workersBody');
       if (!admin.partitions || admin.partitions.length === 0) {
         body.innerHTML = '<tr><td colspan="8" class="muted">Нет данных</td></tr>';
         return;
+
       }
       const gamesByPartition = new Map((admin.queues || []).map(q => [q.index, q.games]));
       body.innerHTML = admin.partitions.map(p => {
         const stopped = p.worker_state === 'stopped';
         const owned = gamesByPartition.get(p.index) || 0;
-        // Правки 18.12 №4: последний воркер тоже останавливается — его игры замораживаются
-        // (автотики off) и оживают при «Запустить». Блокировки больше нет.
         const stopTitle = owned > 0
           ? `Остановить воркер: ${owned} игр(ы) распределятся по свободным воркерам (нет свободных — пауза)`
           : 'Остановить пустой воркер';
@@ -549,23 +529,22 @@
           <td>${utilBar(p.throughput)}</td>
           <td>${p.enqueued_total} / <span class="ok">${p.processed_total}</span></td>
           <td class="${p.rejected_total + p.failed_total > 0 ? 'err' : ''}">${p.rejected_total + p.failed_total}</td>
+
           <td>${fmtTime(p.last_processed_at)}</td>
           <td>${control}</td>
         </tr>
       `;
       }).join('');
     }
-
-    // Секция «Состояние игр»: GET /admin/games/state — по строке на живую игру.
     let lastGameState = { games: [] };
     async function renderGameState() {
       const body = document.getElementById('gameStateBody');
       try {
+
         const res = await fetch(`${apiBase()}/admin/games/state`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         lastGameState = await res.json();
       } catch {
-        // Опрос продолжится на следующем такте; старые данные лучше пустых.
       }
       const games = lastGameState.games || [];
       if (games.length === 0) {
@@ -577,7 +556,6 @@
         const badge = g.status === 'in_progress'
           ? '<span class="badge b-ok">идёт</span>'
           : '<span class="badge b-done">завершена</span>';
-        // Управление автотиками без перехода в игру (правки 18.12 №3).
         const tickCtl = g.status !== 'in_progress' ? '<span class="muted">—</span>'
           : g.auto_tick
             ? `<button class="small warn" title="Выключить автотики игры" onclick="setGameAutoTick('${escapeHtml(g.game_id)}', false)">⏸ Пауза</button>`
@@ -592,34 +570,27 @@
         </tr>`;
       }).join('');
     }
-
-    // Включить/выключить автотики игры из «Состояния игр» (правки 18.12 №3):
-    // существующие POST /games/{id}/simulation/start|stop без перехода в саму игру.
     async function setGameAutoTick(gameId, enabled) {
       try {
         await postJson(`${apiBase()}/games/${encodeURIComponent(gameId)}/simulation/${enabled ? 'start' : 'stop'}`, {});
         await renderGameState();
       } catch (err) {
+
         alert('Не удалось переключить автотики игры ' + gameId + ': ' + err);
       }
     }
-
     function migrationSelect(admin, g) {
       const count = Math.max(1, admin.worker_count);
       const byIndex = new Map((admin.partitions || []).map(p => [p.index, p]));
       const selected = migrationTargets.get(g.game_id);
       const options = [];
-      for (let i = 0; i < count; i++) {
-        if (i === g.partition) continue;
+      for (const i of Array.from({ length: count }, (_, index) => index).filter(index => index !== g.partition)) {
         const stopped = byIndex.get(i)?.worker_state === 'stopped';
         const current = String(i) === selected ? ' selected' : '';
         options.push(`<option value="${i}"${current}${stopped ? ' disabled' : ''}>W#${i}${stopped ? ' (остановлен)' : ''}</option>`);
       }
       return `<select class="migrate" id="migrate-${escapeHtml(g.game_id)}" onchange="migrationTargets.set('${escapeHtml(g.game_id)}', this.value)">${options.join('')}</select>`;
     }
-
-    // Принудительное завершение игры: POST /admin/games/{id}/force-end. Необратимо:
-    // победителем становится лидер по живым кораблям, тики останавливаются.
     async function forceEndGame(gameId, partition) {
       if (!confirm(`Завершить игру ${gameId}? Это действие необратимо.`)) return;
       const part = (lastAdmin.partitions || []).find(p => p.index === partition);
@@ -634,9 +605,9 @@
         await refresh();
       }
     }
-
     function renderGames(admin) {
       const body = document.getElementById('gamesBody');
+      if (body.contains(document.activeElement) && document.activeElement.matches('select.migrate')) return;
       if (!admin.games || admin.games.length === 0) {
         body.innerHTML = '<tr><td colspan="10" class="muted">Игр нет — создайте игру кнопкой «+ Создать игру» или на арене</td></tr>';
         return;
@@ -647,17 +618,18 @@
         const depth = part ? `${part.queue_depth}/${part.queue_capacity}` : '—';
         const migrating = g.migration_state === 'migrating';
         const statusBadge = g.status === 'in_progress'
+
           ? '<span class="badge b-ok">идёт</span>'
           : '<span class="badge b-done">завершена</span>';
         const id = escapeHtml(g.game_id);
         const forceButton = g.status === 'in_progress'
           ? `<button class="small danger" ${migrating ? 'disabled title="Игра переносится на другой воркер"' : ''} onclick="forceEndGame('${id}', ${g.partition})">Завершить игру</button>`
           : '';
-        // Правки 18.12 №8: завершённые игры визуально приглушены (фон-затемнение), живые — как были.
         const finishedCls = g.status !== 'in_progress' ? 'game-finished' : '';
         return `
         <tr class="${finishedCls}">
           <td><strong>${id}</strong></td>
+
           <td><span class="badge b-part">W#${g.partition}</span></td>
           <td>${statusBadge}</td>
           <td>${g.tick}</td>
@@ -670,6 +642,7 @@
           <td class="game-actions">
             <button class="small primary" onclick="openPage('/?game=${encodeURIComponent(g.game_id)}')">Открыть бой</button>
             ${migrationSelect(admin, g)}
+
             <button class="small" ${migrating ? 'disabled' : ''} onclick="migrateSelected('${id}')">Перенести</button>
             <button class="small" title="История всех команд игры (текстовый файл)" onclick="downloadGameLog('${id}')">⬇ Лог</button>
             ${forceButton}
@@ -677,8 +650,6 @@
         </tr>`;
       }).join('');
     }
-
-    // Перенос игры на выбранный в списке воркер: POST /admin/games/{id}/migrate.
     async function migrateSelected(gameId) {
       const select = document.getElementById(`migrate-${gameId}`);
       const partition = Number(select.value);
@@ -689,6 +660,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ partition })
         });
+
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(`${res.status} ${data.error || ''}`);
         await refresh();
@@ -696,14 +668,11 @@
         alert('Не удалось перенести ' + gameId + ': ' + err);
       }
     }
-
     function showDumpStatus(text) {
       const box = document.getElementById('dumpStatus');
       box.textContent = text;
       box.hidden = false;
     }
-
-    // Хелпер: скачать текстовый ответ эндпоинта как файл.
     async function downloadText(url, fallbackName) {
       const res = await fetch(url);
       if (!res.ok) {
@@ -721,8 +690,6 @@
       link.remove();
       URL.revokeObjectURL(link.href);
     }
-
-    // Лог сервера: GET /admin/log (правки 18.12 №7).
     async function downloadServerLog() {
       try {
         await downloadText(`${apiBase()}/admin/log`, 'server-log.txt');
@@ -731,8 +698,6 @@
         alert('Не получилось скачать лог сервера: ' + err);
       }
     }
-
-    // Лог игры: GET /admin/games/{id}/log (правки 18.12 №7).
     async function downloadGameLog(gameId) {
       try {
         await downloadText(`${apiBase()}/admin/games/${encodeURIComponent(gameId)}/log`, `game-${gameId}-log.txt`);
@@ -741,22 +706,17 @@
       }
     }
 
-    // Штатная остановка сервера (правки 18.12 №6): дамп + лог + graceful stop.
     async function shutdownServer() {
       if (!confirm('Остановить сервер штатно?\nСнимется дамп всех игр и скачается лог сервера; после этого сервер завершит работу.')) return;
       try {
-        // Дамп скачиваем как обычно, затем серверный лог.
         await downloadDump();
         await downloadServerLog();
         showDumpStatus('Дамп и лог скачаны. Сервер останавливается — через несколько секунд панель уйдёт в offline.');
-        // POST /admin/shutdown: сервер останавливается сам, ответ может не дойти.
         await fetch(`${apiBase()}/admin/shutdown`, { method: 'POST' }).catch(() => {});
       } catch (err) {
         alert('Не получилось остановить сервер: ' + err);
       }
     }
-
-    // Дамп: POST /admin/dump возвращает массив игр; он сохраняется в файл как есть.
     async function downloadDump() {
       try {
         const res = await fetch(`${apiBase()}/admin/dump`, { method: 'POST' });
@@ -765,19 +725,19 @@
         const bytes = Number(res.headers.get('X-Dump-Size-Bytes')) || 0;
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const link = document.createElement('a');
+
         link.href = URL.createObjectURL(blob);
         link.download = `spacebattle-dump-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
         document.body.appendChild(link);
         link.click();
         link.remove();
         URL.revokeObjectURL(link.href);
+
         showDumpStatus(`Дамп сохранён: игр — ${data.length}, ${bytes} байт.`);
       } catch (err) {
         alert('Не получилось сделать дамп: ' + err);
       }
     }
-
-    // Восстановление: содержимое файла уходит как тело POST /admin/restore.
     async function restoreFromFile(input) {
       const file = input.files && input.files[0];
       input.value = '';
@@ -795,27 +755,27 @@
           throw new Error(`${res.status} ${data.error || ''}${details ? ' — ' + details : ''}`);
         }
         showDumpStatus(`Восстановлено игр: ${data.restored_games}, пропущено (уже существуют): ${data.skipped_existing}.`);
+
         await refresh();
       } catch (err) {
         alert('Не получилось восстановить: ' + err);
       }
       await refresh();
     }
-
     function renderMigrations(admin) {
       const body = document.getElementById('migrationsBody');
       const rows = admin.migrations || [];
+
       if (rows.length === 0) {
         body.innerHTML = '<tr><td colspan="6" class="muted">Миграций ещё не было</td></tr>';
         return;
       }
       body.innerHTML = rows.map(m => {
-        // Правки 18.12 №9: миграция внутри одного тика часов раньше печаталась как «0 мс»
-        // и выглядела сломанной. Точность — до 0.1 мс, ноль печатается как «< 0.1 мс».
         const ms = new Date(m.completed_at) - new Date(m.requested_at);
         const msText = !Number.isFinite(ms) ? '—'
           : ms === 0 ? '< 0.1 мс'
           : ms < 10 ? ms.toFixed(1) + ' мс'
+
           : Math.round(ms) + ' мс';
         return `
         <tr>
@@ -828,9 +788,9 @@
         </tr>`;
       }).join('');
     }
-
     let refreshing = false;
     let lastAdmin = null;
+
     async function refresh(manual = false) {
       if (refreshing) return;
       refreshing = true;
@@ -840,13 +800,11 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const admin = await res.json();
         lastAdmin = admin;
-
         document.getElementById('mReady').textContent = admin.ready ? 'ready' : 'not_ready';
         document.getElementById('mWorkers').textContent = `${admin.worker_count} × ${admin.capacity_per_worker}`;
         document.getElementById('mGames').textContent = (admin.games || []).length;
         document.getElementById('mTime').textContent = new Date().toLocaleTimeString();
         dot.className = 'status-dot ' + (admin.ready ? 'ok' : 'warn');
-
         renderWorkers(admin);
         renderGameState();
         renderGames(admin);
@@ -855,6 +813,7 @@
           showDumpStatus(`Сервер в режиме обслуживания (${admin.maintenance === 'dump' ? 'дамп' : 'восстановление'}): новые команды временно не принимаются.`);
         }
       } catch (err) {
+
         dot.className = 'status-dot';
         document.getElementById('mReady').textContent = 'offline';
         if (manual) alert('Не удалось получить /admin/state: ' + err);
@@ -862,7 +821,6 @@
         refreshing = false;
       }
     }
-
     refresh();
     setInterval(refresh, 1000);
   </script>

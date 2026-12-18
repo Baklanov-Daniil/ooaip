@@ -11,10 +11,6 @@ public interface IGameStateReader
 
 public static class GameStateReaderExtensions
 {
-    /// <summary>
-    /// Snapshots of every live game. GetGameIds is derived from the registry's own game table,
-    /// so a game that disappears mid-enumeration is simply skipped rather than nulled out.
-    /// </summary>
     public static IReadOnlyList<GameStateSnapshot> GetAllSnapshots(this IGameStateReader stateReader)
     {
         var snapshots = new List<GameStateSnapshot>();
@@ -23,7 +19,6 @@ public static class GameStateReaderExtensions
             if (stateReader.TryGetSnapshot(gameId, out var snapshot))
                 snapshots.Add(snapshot);
         }
-
         return snapshots;
     }
 }

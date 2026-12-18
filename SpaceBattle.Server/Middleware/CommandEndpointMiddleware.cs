@@ -14,32 +14,31 @@ public sealed class CommandEndpointMiddleware(
     ICommandStatusWriter statusWriter,
     TimeProvider timeProvider,
     ILogger<CommandEndpointMiddleware> logger,
-    ServerMaintenanceState? maintenance = null) : ServerMiddlewareBase(next)
+    ServerMaintenanceState? maintenance = null,
+    IGameJournalWriter? journal = null) : ServerMiddlewareBase(next)
 {
     public async Task InvokeAsync(HttpContext context)
     {
         if (!IsCommandPath(context))
         {
             await Next(context);
+
             return;
         }
-
         if (!HttpMethods.IsPost(context.Request.Method))
         {
             context.Response.Headers.Allow = HttpMethods.Post;
             await WriteErrorAsync(context, StatusCodes.Status405MethodNotAllowed, "Method not allowed");
+
             return;
         }
-
         if (!enqueuer.IsAccepting)
         {
             logger.LogWarning("Rejected command: server is shutting down");
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+
             return;
         }
-
-        // Dump/restore (ТЗ 2.3): while a consistent copy is being taken, no command is admitted,
-        // so the queues drain and the sessions do not change under the dump.
         if (maintenance is { IsSuspended: true })
         {
             logger.LogWarning("Rejected command: {Reason} is in progress", maintenance.Reason);
@@ -50,14 +49,14 @@ public sealed class CommandEndpointMiddleware(
                 retryAfterSeconds: 1);
             return;
         }
-
         var state = State(context);
         var envelope = state.Envelope!;
+
+        var gameId = state.Game?.GameId ?? envelope.GameId;
         var commandId = Guid.NewGuid().ToString("N");
         var sequence = sequenceGenerator.Next();
-
-        // A resolved session is addressed by its key: a row lookup by hash in the routing table.
         var partition = state.Game is { } session
+
             ? routingTable.PartitionOf(session.GameKey)
             : routingTable.Resolve(envelope.GameId);
         var queuedCommand = new QueuedCommand(
@@ -65,61 +64,77 @@ public sealed class CommandEndpointMiddleware(
             sequence,
             partition,
             envelope,
-            timeProvider.GetUtcNow());
-
-        // Register Queued state before writing to the channel so the worker never races ahead of registration.
+            timeProvider.GetUtcNow(),
+            CanonicalGameId: gameId);
         statusWriter.RegisterQueued(queuedCommand);
-
         var outcome = await enqueuer.EnqueueAsync(queuedCommand, context.RequestAborted);
         switch (outcome)
+
         {
             case QueueEnqueueOutcome.Enqueued:
+                var target = envelope.Command.Args.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    envelope.Command.Args.TryGetProperty("ship_id", out var shipId)
+                        ? shipId.ToString()
+                        : envelope.Username;
+                journal?.Record(gameId, new GameLogEntry(
+                    queuedCommand.EnqueuedAt,
+                    envelope.Username,
+                    envelope.Command.Type,
+                    commandId,
+                    "queued",
+                    null,
+                    target,
+                    envelope.Command.Args.GetRawText(),
+
+                    sequence,
+                    partition));
                 logger.LogInformation(
-                    "Accepted command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}, partition={Partition})",
+                    "Accepted command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}, partition={Partition})",
                     commandId,
                     sequence,
-                    envelope.GameId,
+                    gameId,
+                    envelope.Username,
+                    target,
                     envelope.Command.Type,
+                    envelope.Command.Args.GetRawText(),
                     partition);
-
                 var statusUrl = $"/commands/{commandId}";
+
                 context.Response.StatusCode = StatusCodes.Status202Accepted;
                 context.Response.Headers.Location = statusUrl;
-
                 var response = new CommandAcceptedResponse(
                     commandId,
                     sequence,
                     partition,
                     "queued",
                     statusUrl);
-
                 try
                 {
+
                     await context.Response.WriteAsJsonAsync(response, context.RequestAborted);
                 }
                 catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
                 {
-                    // Command is already accepted and enqueued; background worker will complete it.
                     logger.LogInformation(
                         "Client disconnected after command {CommandId} (game={GameId}) was enqueued",
                         commandId,
                         envelope.GameId);
                 }
                 return;
-
             case QueueEnqueueOutcome.QueueFull:
                 await RejectAsync(
+
                     context,
                     commandId,
                     LogLevel.Warning,
                     "Rejected command {CommandId} (game={GameId}, type={CommandType}): partition {Partition} queue is full",
                     "Command queue is full",
                     commandId,
-                    envelope.GameId,
+                    gameId,
                     envelope.Command.Type,
                     partition);
-                return;
 
+                return;
             case QueueEnqueueOutcome.ShuttingDown:
                 await RejectAsync(
                     context,
@@ -130,7 +145,6 @@ public sealed class CommandEndpointMiddleware(
                     commandId,
                     envelope.GameId);
                 return;
-
             case QueueEnqueueOutcome.PartitionStopped:
                 await RejectAsync(
                     context,
@@ -143,7 +157,6 @@ public sealed class CommandEndpointMiddleware(
                     envelope.Command.Type,
                     partition);
                 return;
-
             case QueueEnqueueOutcome.ClientCancelled:
                 statusWriter.Remove(commandId);
                 logger.LogInformation(
@@ -153,11 +166,6 @@ public sealed class CommandEndpointMiddleware(
                 return;
         }
     }
-
-    /// <summary>
-    /// Common rejection of an outcome the client may retry later: drop the status record, log
-    /// the structured reason and answer 503 with Retry-After.
-    /// </summary>
     private async Task RejectAsync(
         HttpContext context,
         string commandId,
