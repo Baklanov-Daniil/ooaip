@@ -17,6 +17,7 @@ public sealed class CommandWorkerService(
     ICommandQueueConsumer queue,
     ICommandProcessor processor,
     ICommandStatusWriter statusWriter,
+    IGameJournalWriter journal,
     IReadinessReporter readiness,
     IWorkerDiagnosticsReporter workerDiagnostics,
     IOptions<ServerOptions> options,
@@ -140,6 +141,13 @@ public sealed class CommandWorkerService(
     private async Task ProcessSingleCommandAsync(QueuedCommand command, CancellationToken stoppingToken)
     {
         statusWriter.MarkRunning(command.CommandId);
+        journal.Record(command.Envelope.GameId, new GameLogEntry(
+            command.EnqueuedAt,
+            command.Envelope.Username,
+            command.Envelope.Command.Type,
+            command.CommandId,
+            "running",
+            null));
 
         var busyStartedAt = Stopwatch.GetTimestamp();
         var failed = false;
@@ -151,6 +159,13 @@ public sealed class CommandWorkerService(
             if (result.Succeeded)
             {
                 statusWriter.MarkSucceeded(command.CommandId, result.Snapshot, completedAt);
+                journal.Record(command.Envelope.GameId, new GameLogEntry(
+                    completedAt,
+                    command.Envelope.Username,
+                    command.Envelope.Command.Type,
+                    command.CommandId,
+                    "succeeded",
+                    null));
                 if (command.IsSystemCommand)
                 {
                     logger.LogDebug(
@@ -176,6 +191,13 @@ public sealed class CommandWorkerService(
                 failed = true;
                 var reason = result.ErrorMessage ?? "Command execution failed.";
                 statusWriter.MarkFailed(command.CommandId, reason, completedAt);
+                journal.Record(command.Envelope.GameId, new GameLogEntry(
+                    completedAt,
+                    command.Envelope.Username,
+                    command.Envelope.Command.Type,
+                    command.CommandId,
+                    "failed",
+                    reason));
                 logger.LogWarning(
                     "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) failed on partition {Partition}: {Reason}",
                     command.CommandId,

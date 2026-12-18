@@ -188,10 +188,12 @@ public sealed class ServerQueueAndShutdownTests
             return ValueTask.FromResult(CommandExecutionResult.Success(new ShipStateSnapshot([1, 0], [1, 0], "0 / 8", true, 1)));
         });
 
+        var journal = new InMemoryGameJournal(TimeProvider.System);
         var worker = new CommandWorkerService(
             queue,
             processor,
             statusStore,
+            journal,
             readiness,
             new WorkerDiagnosticsState(TimeProvider.System),
             options,
@@ -258,10 +260,12 @@ public sealed class ServerQueueAndShutdownTests
             return CommandExecutionResult.Success(new ShipStateSnapshot([0, 0], [0, 0], "0 / 8", true, cmd.Sequence));
         });
 
+        var journal = new InMemoryGameJournal(TimeProvider.System);
         var worker = new CommandWorkerService(
             queue,
             processor,
             statusStore,
+            journal,
             readiness,
             new WorkerDiagnosticsState(TimeProvider.System),
             options,
@@ -324,10 +328,12 @@ public sealed class ServerQueueAndShutdownTests
             return CommandExecutionResult.Success(new ShipStateSnapshot([0, 0], [0, 0], "0 / 8", true, cmd.Sequence));
         });
 
+        var journal = new InMemoryGameJournal(TimeProvider.System);
         var worker = new CommandWorkerService(
             queue,
             processor,
             statusStore,
+            journal,
             readiness,
             new WorkerDiagnosticsState(TimeProvider.System),
             options,

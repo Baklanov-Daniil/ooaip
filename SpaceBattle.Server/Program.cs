@@ -61,6 +61,9 @@ builder.Services.AddSingleton<IWorkerDiagnosticsReader>(sp => sp.GetRequiredServ
 builder.Services.AddSingleton<InMemoryCommandStatusStore>();
 builder.Services.AddSingleton<ICommandStatusReader>(sp => sp.GetRequiredService<InMemoryCommandStatusStore>());
 builder.Services.AddSingleton<ICommandStatusWriter>(sp => sp.GetRequiredService<InMemoryCommandStatusStore>());
+builder.Services.AddSingleton<InMemoryGameJournal>();
+builder.Services.AddSingleton<IGameJournalWriter>(sp => sp.GetRequiredService<InMemoryGameJournal>());
+builder.Services.AddSingleton<IGameJournalReader>(sp => sp.GetRequiredService<InMemoryGameJournal>());
 
 // Extensible command processing pipeline (SRP + OCP).
 builder.Services.AddSingleton<ICommandArgumentParser, JsonCommandArgumentParser>();
@@ -211,6 +214,7 @@ app.MapPost("/games", (CreateGameRequest request, IGameRegistry registry) =>
 // games in one click without a per-game form.
 app.MapPost("/admin/games/create-default", (
     IGameRegistry registry,
+    IGameJournalWriter journal,
     TimeProvider timeProvider,
     ILogger<Program> logger) =>
 {
@@ -219,6 +223,7 @@ app.MapPost("/admin/games/create-default", (
         return Results.Json(new ErrorResponse($"Game '{gameId}' already exists"), statusCode: StatusCodes.Status409Conflict);
 
     logger.LogInformation("Default game {GameId} created from the admin panel", gameId);
+    journal.ServerLine($"game created: {gameId} (default, admin panel)");
     return Results.Created($"/games/{gameId}", new CreateDefaultGameResponse(gameId, $"/games/{gameId}"));
 });
 
@@ -226,7 +231,8 @@ app.MapPost("/admin/games/create-default", (
 // status — the data of the "Состояние игр" admin table.
 app.MapGet("/admin/games/state", (
     IGameStateReader stateReader,
-    ICommandQueueDiagnostics queueDiagnostics) =>
+    ICommandQueueDiagnostics queueDiagnostics,
+    InMemoryGameRegistry registry) =>
 {
     var depths = queueDiagnostics.GetGameQueueDepths();
     var rows = stateReader.GetGameIds()
@@ -237,9 +243,14 @@ app.MapGet("/admin/games/state", (
                 depths.TryGetValue(gameId, out var depth) ? depth : 0,
                 snapshot.Status,
                 snapshot.AutoTick)
+            {
+                CreatedAt = registry.CreatedAt(gameId)
+            }
             : null)
         .Where(row => row is not null)
         .Cast<AdminGameStateRow>()
+        // Правки 18.12 №8: по времени создания, новые сверху (null — старые записи — вниз).
+        .OrderByDescending(row => registry.CreatedAt(row.GameId))
         .ToArray();
 
     return Results.Ok(new AdminGameStateResponse(rows));
@@ -251,6 +262,7 @@ app.MapGet("/admin/state", (
     IWorkerDiagnosticsReader workerDiagnostics,
     IGameStateReader stateReader,
     IGameSessionReader sessionReader,
+    InMemoryGameRegistry registry,
     IRoutingTable routingTable,
     IGameMigrationJournal migrationJournal,
     IReadinessReader readiness,
@@ -276,11 +288,14 @@ app.MapGet("/admin/state", (
             w?.FailedTotal ?? 0,
             w?.BusyMilliseconds ?? 0,
             w?.Utilization ?? 0,
+            w?.ThroughputPerSecond ?? 0,
             w?.LastProcessedAt,
             AdminPartitionState.StateOf(q.Stopped));
     }).ToArray();
 
     var games = stateReader.GetGameIds()
+        // Правки 18.12 №8: сортировка по времени создания (новые сверху), а не по алфавиту id.
+        .OrderByDescending(gameId => registry.CreatedAt(gameId) ?? DateTimeOffset.MinValue)
         .Select(gameId =>
         {
             sessionReader.TryGetGame(gameId, out var session);
@@ -296,7 +311,8 @@ app.MapGet("/admin/state", (
                 snapshot?.Ships.Count ?? 0)
             {
                 MigrationState = session?.IsMigrating == true ? "migrating" : "active",
-                MigrationTargetPartition = session?.IsMigrating == true ? session.MigrationTarget?.ToPartition : null
+                MigrationTargetPartition = session?.IsMigrating == true ? session.MigrationTarget?.ToPartition : null,
+                CreatedAt = registry.CreatedAt(gameId)
             };
         })
         .ToArray();
@@ -402,6 +418,7 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
     IWorkerDiagnosticsReader workerDiagnostics,
     IRoutingTable routingTable,
     IGameAccessValidator access,
+    IGameJournalWriter journal,
     IGameStateReader stateReader,
     ICommandStatusWriter statusWriter,
     ISystemCommandDispatcher dispatcher,
@@ -453,37 +470,52 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
             },
             statusCode: StatusCodes.Status409Conflict);
 
-    // At least one worker must keep running, otherwise no command could be executed at all.
-    if (routingTable.RunningPartitionCount <= 1)
-        return Results.Json(
-            new ErrorResponse("Cannot stop the last running worker"),
-            statusCode: StatusCodes.Status409Conflict);
+    // Правки 18.12 №4: остановка последнего воркера больше не блокируется — его игры
+    // замораживаются (автотики off, команды копятся в очереди) и оживут при «Запустить».
+    // Мигрировать некуда: это единственный воркер.
+    var lastWorker = routingTable.RunningPartitionCount <= 1;
+    if (lastWorker)
+    {
+        if (gameAction == StopWorkerRequest.Migrate)
+            return Results.Json(
+                new ErrorResponse("This is the last running worker: the games cannot migrate anywhere, they will be paused"),
+                statusCode: StatusCodes.Status409Conflict);
+        gameAction = StopWorkerRequest.Pause;
+    }
 
     var gamesMigrated = 0;
     var gamesPaused = 0;
     if (ownedGames.Count > 0 && gameAction == StopWorkerRequest.Migrate)
     {
-        // Every game of this partition moves to the least loaded other worker. A target must
-        // run: a stopped worker executes nothing.
-        // The least loaded running worker other than the one being stopped.
-        var target = queueDiagnostics.GetPartitionStats()
+        // Правки 18.12 №5: игры распределяются равномерно по оставшимся воркерам, а не
+        // скопом на одного «самого свободного». Кандидаты — работающие воркеры кроме
+        // останавливаемого; каждая следующая игра достаётся наименее загруженному кандидату
+        // с учётом уже отправленных на него игр (глубина очереди + счётчик раздачи).
+        var candidates = queueDiagnostics.GetPartitionStats()
             .Where(q => q.Index != partition && !routingTable.IsPartitionStopped(q.Index))
             .OrderBy(q => q.Depth)
             .ThenBy(q => q.Index)
-            .Select(q => (int?)q.Index)
-            .FirstOrDefault();
-        if (target is null)
+            .Select(q => q.Index)
+            .ToList();
+        if (candidates.Count == 0)
             return Results.Json(
                 new ErrorResponse("No other running worker to migrate the games to; use game_action \"pause\" to stop the games instead"),
                 statusCode: StatusCodes.Status409Conflict);
 
+        var assigned = new int[queueDiagnostics.PartitionCount];
         foreach (var gameId in ownedGames)
         {
+            // Наименее загруженный кандидат: глубина очереди + уже назначенные игры.
+            var target = candidates
+                .OrderBy(i => queueDiagnostics.GetPartitionStats()[i].Depth + assigned[i])
+                .ThenBy(i => i)
+                .First();
+
             if (!access.TryResolveGame(gameId, out var session))
                 continue;
 
             var from = routingTable.PartitionOf(session.GameKey);
-            if (!session.TryBeginMigration(from, target.Value, timeProvider.GetUtcNow()))
+            if (!session.TryBeginMigration(from, target, timeProvider.GetUtcNow()))
                 continue; // already migrating to somewhere: its barrier will finish the move
 
             var dispatched = await dispatcher.DispatchAsync(gameId, SystemCommandTypes.MigrateGame, null, ct);
@@ -493,6 +525,7 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
                 continue;
             }
 
+            assigned[target]++;
             gamesMigrated++;
         }
 
@@ -556,6 +589,7 @@ app.MapPost("/admin/workers/{partition:int}/stop", async (
     logger.LogWarning(
         "Worker #{Partition} stopped by administrator (force: {Force}, commands cancelled: {Cancelled})",
         partition, request.Force, abandoned.Count);
+    journal.ServerLine($"worker #{partition} stopped (migrated: {gamesMigrated}, paused: {gamesPaused}, cancelled commands: {abandoned.Count})");
 
     return Results.Ok(new
     {
@@ -573,6 +607,7 @@ app.MapPost("/admin/workers/{partition:int}/start", (
     ICommandQueueConsumer queue,
     ICommandQueueDiagnostics queueDiagnostics,
     IRoutingTable routingTable,
+    IGameJournalWriter journal,
     ILogger<Program> logger) =>
 {
     if (partition < 0 || partition >= queueDiagnostics.PartitionCount)
@@ -586,6 +621,7 @@ app.MapPost("/admin/workers/{partition:int}/start", (
     queue.TryStartPartition(partition);
     routingTable.SetPartitionStopped(partition, false);
     logger.LogInformation("Worker #{Partition} started again by administrator", partition);
+    journal.ServerLine($"worker #{partition} started again");
 
     return Results.Ok(new { status = "running", partition });
 });
@@ -612,6 +648,71 @@ app.MapPost("/admin/dump", async (
     logger.LogInformation("Dump of {Games} game(s) taken: {Bytes} bytes", records.Count, bytes.Length);
 
     return Results.Bytes(bytes, "application/json");
+});
+
+// Правки 18.12 №7: скачивание лога отдельной игры (история всех команд + последние события)
+// в виде текстового файла. Лог можно скачать и во время игры, и после её завершения.
+app.MapGet("/admin/games/{gameId}/log", (
+    string gameId,
+    IGameJournalReader journal,
+    IGameStateReader stateReader) =>
+{
+    if (!stateReader.TryGetSnapshot(gameId, out var snapshot))
+        return Results.Json(new ErrorResponse("Game was not found"), statusCode: StatusCodes.Status404NotFound);
+
+    var text = journal.BuildGameLog(gameId, snapshot.Events);
+    return Results.Bytes(
+        System.Text.Encoding.UTF8.GetBytes(text),
+        "text/plain; charset=utf-8",
+        fileDownloadName: $"game-{gameId}-log.txt");
+});
+
+// Правки 18.12 №7: хвост серверного журнала (последние строки по всем играм и серверу).
+app.MapGet("/admin/log", (
+    IGameJournalReader journal) =>
+{
+    var text = journal.BuildServerLog();
+    return Results.Bytes(
+        System.Text.Encoding.UTF8.GetBytes(text),
+        "text/plain; charset=utf-8",
+        fileDownloadName: "server-log.txt");
+});
+
+// ===== 6) Штатная остановка сервера: дамп -> лог -> graceful stop =====
+// В отличие от Ctrl+C: сначала снимается согласованный дамп всех игр (уже существующим
+// механизмом /admin/dump), в ответ отдаются байты дампа, а сам процесс останавливается
+// через IHostApplicationLifetime.StopApplication после отдачи ответа.
+app.MapPost("/admin/shutdown", async (
+    HttpContext http,
+    GamePersistence persistence,
+    IGameJournalReader journal,
+    IHostApplicationLifetime lifetime,
+    ILogger<Program> logger,
+    CancellationToken ct) =>
+{
+    var dump = await persistence.DumpAsync(ct);
+    if (dump is null)
+    {
+        // Уже идёт дамп/восстановление — останавливаться небезопасно, пробуем позже.
+        http.Response.Headers.RetryAfter = "2";
+        return Results.Json(
+            new ErrorResponse("A dump or restore is already in progress; retry shutdown in a moment"),
+            statusCode: StatusCodes.Status409Conflict);
+    }
+
+    logger.LogInformation("Graceful shutdown requested from the admin panel: {Games} game(s) dumped", dump.Count);
+
+    // Сервер останавливается сразу после того, как ответ (дамп + лог) уйдёт клиенту.
+    _ = Task.Run(async () =>
+    {
+        try { await Task.Delay(500, CancellationToken.None); }
+        catch { /* отмена не важна */ }
+        lifetime.StopApplication();
+    });
+
+    var body = System.Text.Encoding.UTF8.GetBytes(journal.BuildServerLog());
+    http.Response.Headers[AdminProtocol.XDumpSizeBytesHeader] = dump.Count.ToString(CultureInfo.InvariantCulture);
+    return Results.Bytes(body, "text/plain; charset=utf-8", fileDownloadName: "server-shutdown-log.txt");
 });
 
 // Restore (ТЗ 2.3): the body is the array produced by the dump. Every record is validated

@@ -399,11 +399,13 @@ public sealed class ServerAdminOperationsTests
             routing.SetPartitionStopped(index, true);
         try
         {
-            var response = await client.PostAsJsonAsync($"/admin/workers/{free}/stop", new { confirm = true });
+            // Правки 18.12 №4: последний воркер останавливается, его игры замораживаются
+            // (мигрировать некуда). Блокировки «Cannot stop the last running worker» больше нет.
+            var response = await client.PostAsJsonAsync($"/admin/workers/{free}/stop", new { confirm = true, game_action = "auto" });
 
-            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-            Assert.Equal("Cannot stop the last running worker", await ErrorOfAsync(response));
-            Assert.Equal(AdminPartitionState.RunningState, (await GetAdminAsync(client)).Partitions[free].WorkerState);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var after = await GetAdminAsync(client);
+            Assert.Equal(AdminPartitionState.StoppedState, after.Partitions[free].WorkerState);
         }
         finally
         {
@@ -725,9 +727,11 @@ public sealed class ServerAdminOperationsTests
             "«Состояние игр» must sit between the worker and game tables");
         Assert.Contains("/admin/games/state", html);
         Assert.Contains("renderGameState", html);
-        // Пик-глубина законно вернулся в таблицу воркеров как подсказка у полоски очереди.
-        Assert.Contains("q.peak_queue_depth", html);
-        Assert.Contains("p.utilization", html);
+        // правки 18.12 №1: «пик»-подсказка у полоски удалена как артефакт; «Загруженность»
+        // заменена на «Активность» (throughput).
+        Assert.DoesNotContain("q.peak_queue_depth", html);
+        Assert.DoesNotContain("p.utilization", html);
+        Assert.Contains("p.throughput", html);
 
         // 1.5 / 1.3 / 2.3: migration select, force end and dump/restore.
         Assert.Contains("/admin/dump", html);
@@ -746,6 +750,20 @@ public sealed class ServerAdminOperationsTests
         Assert.Contains("stopWorkerSmart(${p.index})", html);
         Assert.Contains("game_action: 'auto'", html);
         Assert.DoesNotContain("Топливо", html);
+
+        // правки 18.12: полоска «Активность» (cmd/s), Пауза/Запуск тиков в «Состоянии игр»,
+        // логи (сервер/игра), штатная остановка, сортировка по времени создания.
+        Assert.Contains("p.throughput", html);
+        Assert.Contains("setGameAutoTick", html);
+        Assert.Contains("simulation/${enabled", html);
+        Assert.Contains("/admin/log", html);
+        Assert.Contains("/admin/games/${encodeURIComponent(gameId)}/log", html);
+        Assert.Contains("/admin/shutdown", html);
+        Assert.Contains("downloadServerLog", html);
+        Assert.Contains("downloadGameLog", html);
+        Assert.Contains("Остановка сервера", html);
+        Assert.Contains("game-finished", html);
+        Assert.DoesNotContain("p.utilization", html);
     }
 
     [Fact]

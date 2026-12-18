@@ -112,6 +112,8 @@
     }
     button.danger { background: #7f1d1d; border-color: #ef4444; color: #fff; }
     button.danger:hover { background: #991b1b; border-color: #f87171; }
+    button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
+    button.success { background: #15803d; border-color: #22c55e; color: #fff; }
     button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -202,6 +204,10 @@
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: rgba(56, 189, 248, 0.05); }
 
+    /* Завершённые игры в таблице разделов игр приглушены фоном (правки 18.12 №8). */
+    tr.game-finished td { background: rgba(100, 116, 139, 0.10); color: var(--muted); }
+    tr.game-finished:hover td { background: rgba(100, 116, 139, 0.16); }
+
     /* Кнопки строки игры переносятся на вторую строку, чтобы таблица помещалась на экране. */
     td.game-actions { white-space: normal; min-width: 250px; max-width: 290px; }
     td.game-actions > * { margin: 2px 4px 2px 0; vertical-align: middle; }
@@ -288,7 +294,7 @@
               <th>Воркер</th>
               <th>Состояние</th>
               <th>Глубина очереди</th>
-              <th>Загруженность</th>
+              <th>Активность</th>
               <th>Поступило / Обработано</th>
               <th>Ошибки</th>
               <th>Последняя команда</th>
@@ -315,10 +321,11 @@
               <th>Текущий тик</th>
               <th>Заполненность очереди (команд)</th>
               <th>Состояние</th>
+              <th>Тики</th>
             </tr>
           </thead>
           <tbody id="gameStateBody">
-            <tr><td colspan="4" class="muted">Загрузка…</td></tr>
+            <tr><td colspan="5" class="muted">Загрузка…</td></tr>
           </tbody>
         </table>
       </div>
@@ -332,6 +339,8 @@
           <label class="small upload">⬆ Восстановить из файла
             <input id="restoreFile" type="file" accept="application/json,.json" onchange="restoreFromFile(this)" />
           </label>
+          <button class="small" onclick="downloadServerLog()" title="Последние строки журнала сервера (по всем играм)">⬇ Лог сервера</button>
+          <button class="small danger" onclick="shutdownServer()" title="Штатное завершение: снимается дамп всех игр, скачивается лог сервера, затем сервер останавливается">⏻ Остановка сервера</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -385,7 +394,7 @@
     <div class="hint">
       Страница автоматически опрашивает <code>GET /admin/state</code> и <code>GET /admin/games/state</code> раз в секунду.
       «Глубина очереди» — сколько команд ждёт в буфере воркера (с полосой заполненности);
-      «Загруженность» — доля времени воркера в активной обработке команд; «Поступило / Обработано» — счётчики команд воркера.
+      «Активность» — сколько команд/сек воркер обработал за последние 5 секунд (полоска — относительно 50 cmd/s); «Поступило / Обработано» — счётчики команд воркера.
       «Состояние игр» — тик каждой игры и глубина очереди её команд (при остановленных тиках команды копятся и видны здесь).
       Остановка воркера с играми: «Ост. с переносом» переезд игр на самый свободный воркер, «Ост. с паузой» — игры остаются в реестре с выключенными тиками.
       «+ Создать игру» — шаблонная игра (2 участника, стандартное поле), не чаще раза в секунду.
@@ -432,10 +441,15 @@
       return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${depth}/${capacity}`;
     }
 
-    function utilBar(util) {
-      const pct = Math.round(util * 100);
+    // Полоска «Активность» показывает busy/uptime — при мгновенной обработке она всегда ~0
+    // и выглядит «нерабочей». Вместо неё — «Активность»: команд/сек за последние 5 секунд,
+    // нормировано на 50 cmd/s (типичный максимум одного воркера при 429-лимите ~20 cmd/s от
+    // одного игрока); число рядом печатает реальное значение.
+    function utilBar(throughput) {
+      const tps = Math.max(0, Number(throughput) || 0);
+      const pct = Math.min(100, Math.round(tps / 50 * 100));
       const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
-      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${pct}%`;
+      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${tps.toFixed(1)} cmd/s`;
     }
 
     function workerBadge(state) {
@@ -464,14 +478,14 @@
         ? lastAdmin.games.filter(g => g.partition === partition).length
         : 0;
       const msg = owned > 0
-        ? `Остановить воркер #${partition}? Его игры (${owned}) уйдут на свободный воркер; если свободных нет — будут поставлены на паузу.`
+        ? `Остановить воркер #${partition}? Его игры (${owned}) равномерно распределятся по свободным воркерам; если свободных нет — заморозятся и оживут после «Запустить».`
         : `Остановить воркер #${partition}? Он перестанет обрабатывать команды, пока вы не запустите его снова.`;
       if (!confirm(msg)) return;
       try {
         const result = await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true, game_action: 'auto' });
         const fate = result.games_migrated > 0
           ? `перенесено игр — ${result.games_migrated}`
-          : result.games_paused > 0 ? `игр на паузе — ${result.games_paused}` : 'игр не было';
+          : result.games_paused > 0 ? `игр заморожено — ${result.games_paused}` : 'игр не было';
         showDumpStatus(`Воркер #${partition} остановлен (${fate}).`);
         await refresh();
       } catch (err) {
@@ -509,9 +523,6 @@
       }
     }
 
-    function peakDepth(index) { return peakByPartitionCache.get(index) || 0; }
-    let peakByPartitionCache = new Map();
-
     function renderWorkers(admin) {
       const body = document.getElementById('workersBody');
       if (!admin.partitions || admin.partitions.length === 0) {
@@ -519,33 +530,23 @@
         return;
       }
       const gamesByPartition = new Map((admin.queues || []).map(q => [q.index, q.games]));
-      const peakByPartition = new Map((admin.queues || []).map(q => [q.index, q.peak_queue_depth]));
-      peakByPartitionCache = peakByPartition;
-      const running = admin.partitions.filter(p => p.worker_state !== 'stopped').length;
       body.innerHTML = admin.partitions.map(p => {
         const stopped = p.worker_state === 'stopped';
-        // Воркер должен быть пуст: очередь пуста и все поступившие команды обработаны.
-        const idle = p.queue_depth === 0 && p.processed_total === p.enqueued_total;
         const owned = gamesByPartition.get(p.index) || 0;
-        const lastRunning = !stopped && running <= 1;
-        let reason = '';
-        if (!stopped && !idle) reason = 'Воркер не пуст: дождитесь, пока очередь освободится и все команды будут обработаны';
-        else if (!stopped && owned > 0) reason = `На воркере ${owned} игр(ы) — остановите его с переносом или паузой (кнопка «Ост. с играми»), либо перенесите их вручную`;
-        else if (lastRunning) reason = 'Это последний работающий воркер';
-        // Одна кнопка «Стоп»: пустой воркер останавливается как есть, воркер с играми —
-        // игры уходят на свободный воркер, а если свободных нет — ставятся на паузу.
+        // Правки 18.12 №4: последний воркер тоже останавливается — его игры замораживаются
+        // (автотики off) и оживают при «Запустить». Блокировки больше нет.
         const stopTitle = owned > 0
-          ? `Остановить воркер: ${owned} игр(ы) уйдут на свободный воркер (нет свободных — пауза)`
+          ? `Остановить воркер: ${owned} игр(ы) распределятся по свободным воркерам (нет свободных — пауза)`
           : 'Остановить пустой воркер';
         const control = stopped
           ? `<button class="small primary" onclick="startWorker(${p.index})">Запустить</button>`
-          : `<button class="small danger" ${lastRunning ? 'disabled' : ''} title="${escapeHtml(lastRunning ? reason : stopTitle)}" onclick="stopWorkerSmart(${p.index})">Стоп</button>`;
+          : `<button class="small danger" title="${escapeHtml(stopTitle)}" onclick="stopWorkerSmart(${p.index})">Стоп</button>`;
         return `
         <tr>
           <td><span class="badge b-part">W#${p.index}</span></td>
           <td>${workerBadge(p.worker_state)}</td>
-          <td>${queueBar(p.queue_depth, p.queue_capacity)}<span class="muted" title="пик с момента старта">пик ${peakDepth(p.index)}</span></td>
-          <td>${utilBar(p.utilization)}</td>
+          <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
+          <td>${utilBar(p.throughput)}</td>
           <td>${p.enqueued_total} / <span class="ok">${p.processed_total}</span></td>
           <td class="${p.rejected_total + p.failed_total > 0 ? 'err' : ''}">${p.rejected_total + p.failed_total}</td>
           <td>${fmtTime(p.last_processed_at)}</td>
@@ -568,7 +569,7 @@
       }
       const games = lastGameState.games || [];
       if (games.length === 0) {
-        body.innerHTML = '<tr><td colspan="4" class="muted">Игр нет</td></tr>';
+        body.innerHTML = '<tr><td colspan="5" class="muted">Игр нет</td></tr>';
         return;
       }
       const capacity = lastAdmin && lastAdmin.capacity_per_worker ? lastAdmin.capacity_per_worker : 1024;
@@ -576,14 +577,31 @@
         const badge = g.status === 'in_progress'
           ? '<span class="badge b-ok">идёт</span>'
           : '<span class="badge b-done">завершена</span>';
+        // Управление автотиками без перехода в игру (правки 18.12 №3).
+        const tickCtl = g.status !== 'in_progress' ? '<span class="muted">—</span>'
+          : g.auto_tick
+            ? `<button class="small warn" title="Выключить автотики игры" onclick="setGameAutoTick('${escapeHtml(g.game_id)}', false)">⏸ Пауза</button>`
+            : `<button class="small success" title="Включить автотики игры" onclick="setGameAutoTick('${escapeHtml(g.game_id)}', true)">▶ Запуск</button>`;
         return `
         <tr>
           <td><strong>${escapeHtml(g.game_id)}</strong></td>
           <td>${g.current_tick}</td>
           <td>${queueBar(g.queue_depth, capacity)}</td>
           <td>${badge}${g.auto_tick ? '' : ' <span class="muted" title="автотики выключены">· пауза</span>'}</td>
+          <td>${tickCtl}</td>
         </tr>`;
       }).join('');
+    }
+
+    // Включить/выключить автотики игры из «Состояния игр» (правки 18.12 №3):
+    // существующие POST /games/{id}/simulation/start|stop без перехода в саму игру.
+    async function setGameAutoTick(gameId, enabled) {
+      try {
+        await postJson(`${apiBase()}/games/${encodeURIComponent(gameId)}/simulation/${enabled ? 'start' : 'stop'}`, {});
+        await renderGameState();
+      } catch (err) {
+        alert('Не удалось переключить автотики игры ' + gameId + ': ' + err);
+      }
     }
 
     function migrationSelect(admin, g) {
@@ -635,8 +653,10 @@
         const forceButton = g.status === 'in_progress'
           ? `<button class="small danger" ${migrating ? 'disabled title="Игра переносится на другой воркер"' : ''} onclick="forceEndGame('${id}', ${g.partition})">Завершить игру</button>`
           : '';
+        // Правки 18.12 №8: завершённые игры визуально приглушены (фон-затемнение), живые — как были.
+        const finishedCls = g.status !== 'in_progress' ? 'game-finished' : '';
         return `
-        <tr>
+        <tr class="${finishedCls}">
           <td><strong>${id}</strong></td>
           <td><span class="badge b-part">W#${g.partition}</span></td>
           <td>${statusBadge}</td>
@@ -651,6 +671,7 @@
             <button class="small primary" onclick="openPage('/?game=${encodeURIComponent(g.game_id)}')">Открыть бой</button>
             ${migrationSelect(admin, g)}
             <button class="small" ${migrating ? 'disabled' : ''} onclick="migrateSelected('${id}')">Перенести</button>
+            <button class="small" title="История всех команд игры (текстовый файл)" onclick="downloadGameLog('${id}')">⬇ Лог</button>
             ${forceButton}
           </td>
         </tr>`;
@@ -680,6 +701,59 @@
       const box = document.getElementById('dumpStatus');
       box.textContent = text;
       box.hidden = false;
+    }
+
+    // Хелпер: скачать текстовый ответ эндпоинта как файл.
+    async function downloadText(url, fallbackName) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(`${res.status} ${data.error || ''}`);
+      }
+      const text = await res.text();
+      const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] || fallbackName;
+      const blob = new Blob([text], { type: 'text/plain; charset=utf-8' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    }
+
+    // Лог сервера: GET /admin/log (правки 18.12 №7).
+    async function downloadServerLog() {
+      try {
+        await downloadText(`${apiBase()}/admin/log`, 'server-log.txt');
+        showDumpStatus('Лог сервера сохранён.');
+      } catch (err) {
+        alert('Не получилось скачать лог сервера: ' + err);
+      }
+    }
+
+    // Лог игры: GET /admin/games/{id}/log (правки 18.12 №7).
+    async function downloadGameLog(gameId) {
+      try {
+        await downloadText(`${apiBase()}/admin/games/${encodeURIComponent(gameId)}/log`, `game-${gameId}-log.txt`);
+      } catch (err) {
+        alert('Не получилось скачать лог игры ' + gameId + ': ' + err);
+      }
+    }
+
+    // Штатная остановка сервера (правки 18.12 №6): дамп + лог + graceful stop.
+    async function shutdownServer() {
+      if (!confirm('Остановить сервер штатно?\nСнимется дамп всех игр и скачается лог сервера; после этого сервер завершит работу.')) return;
+      try {
+        // Дамп скачиваем как обычно, затем серверный лог.
+        await downloadDump();
+        await downloadServerLog();
+        showDumpStatus('Дамп и лог скачаны. Сервер останавливается — через несколько секунд панель уйдёт в offline.');
+        // POST /admin/shutdown: сервер останавливается сам, ответ может не дойти.
+        await fetch(`${apiBase()}/admin/shutdown`, { method: 'POST' }).catch(() => {});
+      } catch (err) {
+        alert('Не получилось остановить сервер: ' + err);
+      }
     }
 
     // Дамп: POST /admin/dump возвращает массив игр; он сохраняется в файл как есть.
@@ -736,7 +810,13 @@
         return;
       }
       body.innerHTML = rows.map(m => {
+        // Правки 18.12 №9: миграция внутри одного тика часов раньше печаталась как «0 мс»
+        // и выглядела сломанной. Точность — до 0.1 мс, ноль печатается как «< 0.1 мс».
         const ms = new Date(m.completed_at) - new Date(m.requested_at);
+        const msText = !Number.isFinite(ms) ? '—'
+          : ms === 0 ? '< 0.1 мс'
+          : ms < 10 ? ms.toFixed(1) + ' мс'
+          : Math.round(ms) + ' мс';
         return `
         <tr>
           <td><strong>${escapeHtml(m.game_id)}</strong></td>
@@ -744,7 +824,7 @@
           <td><span class="badge b-part">W#${m.to_partition}</span></td>
           <td>${fmtTime(m.requested_at)}</td>
           <td>${fmtTime(m.completed_at)}</td>
-          <td>${Number.isFinite(ms) ? ms + ' мс' : '—'}</td>
+          <td>${msText}</td>
         </tr>`;
       }).join('');
     }

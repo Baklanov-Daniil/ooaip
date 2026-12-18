@@ -117,7 +117,12 @@ public sealed record AdminGameStateRow(
     [property: JsonPropertyName("current_tick")] long CurrentTick,
     [property: JsonPropertyName("queue_depth")] int QueueDepth,
     [property: JsonPropertyName("status")] string Status,
-    [property: JsonPropertyName("auto_tick")] bool AutoTick = false);
+    [property: JsonPropertyName("auto_tick")] bool AutoTick = false)
+{
+    /// <summary>Время создания игры; сортировка «Состояния игр» идёт по нему (правки 18.12 №8).</summary>
+    [property: JsonPropertyName("created_at")]
+    public DateTimeOffset? CreatedAt { get; init; }
+}
 
 /// <summary>Result of POST /admin/games/create-default: the id of the freshly created default game.</summary>
 public sealed record CreateDefaultGameResponse(

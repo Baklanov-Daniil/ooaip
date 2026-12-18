@@ -17,6 +17,9 @@ namespace SpaceBattle.Server.Games;
 public sealed class InMemoryGameRegistry : IGameRegistry
 {
     private readonly ConcurrentDictionary<ulong, GameSession> _games = new();
+    // Время регистрации игры (правки 18.12 №8): сортировка «игры по воркерам» по времени
+    // добавления, а не по алфавиту id.
+    private readonly ConcurrentDictionary<ulong, DateTimeOffset> _createdAt = new();
     private readonly SimulationOptions _simulation;
     private readonly IRoutingTable? _routingTable;
 
@@ -85,6 +88,10 @@ public sealed class InMemoryGameRegistry : IGameRegistry
 
     public IReadOnlyList<string> GetGameIds() =>
         _games.Values.Select(session => session.GameId).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+
+    /// <summary>Время создания игры (null для неизвестной).</summary>
+    public DateTimeOffset? CreatedAt(string gameId) =>
+        EntityKey.ForGame(gameId) is { } key && _createdAt.TryGetValue(key.Hash, out var at) ? at : null;
 
     public IReadOnlyList<AutoTickGame> GetAutoTickGames() =>
         _games.Values
@@ -158,6 +165,7 @@ public sealed class InMemoryGameRegistry : IGameRegistry
         // another game is impossible here: it was rejected by the key check above.
         _routingTable?.TryRegister(gameId, out _, out _);
 
+        _createdAt.TryAdd(gameKey.Hash, DateTimeOffset.UtcNow);
         return _games.TryAdd(gameKey.Hash, session);
     }
 
@@ -191,6 +199,7 @@ public sealed class InMemoryGameRegistry : IGameRegistry
 
         _routingTable?.TryRegister(gameId, out _, out _);
 
+        _createdAt.TryAdd(gameKey.Hash, DateTimeOffset.UtcNow);
         return _games.TryAdd(gameKey.Hash, session);
     }
 

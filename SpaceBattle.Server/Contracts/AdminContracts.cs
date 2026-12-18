@@ -15,6 +15,7 @@ public sealed record AdminPartitionState(
     [property: JsonPropertyName("failed_total")] long FailedTotal,
     [property: JsonPropertyName("busy_ms")] long BusyMilliseconds,
     [property: JsonPropertyName("utilization")] double Utilization,
+    [property: JsonPropertyName("throughput")] double ThroughputPerSecond,
     [property: JsonPropertyName("last_processed_at")] DateTimeOffset? LastProcessedAt,
     [property: JsonPropertyName("worker_state")] string WorkerState)
 {
@@ -57,6 +58,8 @@ public sealed record AdminGameInPartitionState(
 {
     [property: JsonPropertyName("migration_state")] public string MigrationState { get; init; } = "active";
     [property: JsonPropertyName("migration_target_partition")] public int? MigrationTargetPartition { get; init; }
+    /// <summary>Время создания игры: сортировка «Игры по воркерам» по времени добавления (правки 18.12 №8).</summary>
+    [property: JsonPropertyName("created_at")] public DateTimeOffset? CreatedAt { get; init; }
 }
 
 /// <summary>Full admin-panel state: workers, their queues and load, and every game with its partition.</summary>

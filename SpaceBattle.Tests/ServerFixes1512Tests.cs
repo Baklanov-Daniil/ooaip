@@ -15,9 +15,9 @@ namespace SpaceBattle.Lib.Tests;
 /// </summary>
 public sealed class ServerFixes1512Tests
 {
-    private static CustomConfigServerFactory NewFactory(Dictionary<string, string?>? extra = null) => new(Config(extra));
+    internal static CustomConfigServerFactory NewFactory(Dictionary<string, string?>? extra = null) => new(Config(extra));
 
-    private static Dictionary<string, string?> Config(Dictionary<string, string?>? extra = null)
+    internal static Dictionary<string, string?> Config(Dictionary<string, string?>? extra = null)
     {
         var config = new Dictionary<string, string?>
         {
