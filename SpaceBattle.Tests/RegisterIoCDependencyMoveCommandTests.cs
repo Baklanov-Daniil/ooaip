@@ -19,41 +19,38 @@ namespace SpaceBattle.Lib.Tests
         [Fact]
         public void Execute_ShouldRegisterMoveCommandDependency()
         {
-            // arrange
             var movingObjectAdapterMock = new Mock<IMoving>();
-            
             Ioc.Resolve<App.ICommand>(
-                "IoC.Register", 
-                "Adapters.IMovingObject", 
+                "IoC.Register",
+
+                "Adapters.IMovingObject",
                 (object[] args) => movingObjectAdapterMock.Object
             ).Execute();
-
             var movingObjectDict = new Dictionary<string, object>();
             var register = new RegisterIoCDependencyMoveCommand();
 
-            // act
             register.Execute();
-
-            // assert
             var resolvedCommand = Ioc.Resolve<ICommand>(
-                "Commands.MoveCommand", 
+                "Commands.MoveCommand",
                 movingObjectDict
+
             );
-    
             Assert.NotNull(resolvedCommand);
+
             Assert.IsType<MoveCommand>(resolvedCommand);
         }
-
         [Fact]
         public void Execute_ShouldntRegisterMoveCommandDependency()
         {
-            var movingMock = new Mock<object>();
 
+            var movingMock = new Mock<object>();
             Assert.ThrowsAny<Exception>(() => Ioc.Resolve<App.ICommand>("Commands.MoveCommand", movingMock));
         }
+
         public void Dispose()
         {
             Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
         }
+
     }
 }

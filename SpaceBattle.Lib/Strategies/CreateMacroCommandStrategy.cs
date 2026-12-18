@@ -1,4 +1,4 @@
-using App;    
+using App;
 
 namespace SpaceBattle.Lib {
     public class CreateMacroCommandStrategy(string commandSpec)
@@ -6,9 +6,9 @@ namespace SpaceBattle.Lib {
         public ICommand Resolve(object[] args)
         {
             var names = Ioc.Resolve<string[]>($"Specs.{commandSpec}", args);
-            
+
             var commands = names.Select(name => Ioc.Resolve<ICommand>(name, args)).ToArray();
-            
+
             return new MacroCommand(commands);
         }
     }

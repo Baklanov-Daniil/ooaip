@@ -23,9 +23,15 @@ public class AdapterBuilderTestTest
         public Vector Velocity
         {
             get => IoC.Resolve<Vector>(""GetVelocity"", obj);
-            
+
         }
     }";
-        Assert.True(adapterBuilder.Build() == imovableAdapter);
+        Assert.Equal(Normalize(imovableAdapter), Normalize(adapterBuilder.Build()));
     }
+
+    private static string Normalize(string value) => string.Join(
+        '\n',
+        value.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n')
+            .Select(line => line.TrimEnd()));
 }

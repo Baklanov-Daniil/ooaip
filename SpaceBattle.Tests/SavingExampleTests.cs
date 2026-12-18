@@ -9,8 +9,8 @@ public class SavingExampleTests
     [Fact]
     public void Test_GenerateWritesCollisionsToFile()
     {
-        string tempFile = Path.GetTempFileName();        
-        Func<int, int, int, int, bool> mockCollisionFn = (x, y, vx, vy) => 
+        string tempFile = Path.GetTempFileName();
+        Func<int, int, int, int, bool> mockCollisionFn = (x, y, vx, vy) =>
         {
             return x == 1 && y == 1 && vx == 1 && vy == 1;
         };
@@ -19,7 +19,7 @@ public class SavingExampleTests
         {
             SavingExample.Generate(tempFile, mockCollisionFn);
             Assert.True(File.Exists(tempFile));
-           
+
             string[] lines = File.ReadAllLines(tempFile);
             Assert.Contains("1 1 1 1", lines);
         }

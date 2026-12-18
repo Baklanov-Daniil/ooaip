@@ -20,19 +20,15 @@ public class RegisterDependencyCommandInjectableCommandTests : IDisposable
     [Fact]
     public void AfterExecute_AllThreeResolveTypesWork_WithoutException()
     {
-        // Arrange
         var registerCmd = new RegisterDependencyCommandInjectableCommand();
-
-        // Act
         registerCmd.Execute();
-
-        // Assert
         var asICommand = Ioc.Resolve<SpaceBattle.Lib.ICommand>("Commands.CommandInjectable");
         var asICommandInjectable = Ioc.Resolve<ICommandInjectable>("Commands.CommandInjectable");
         var asConcreteType = Ioc.Resolve<CommandInjectableCommand>("Commands.CommandInjectable");
 
         Assert.NotNull(asICommand);
         Assert.NotNull(asICommandInjectable);
+
         Assert.NotNull(asConcreteType);
     }
 }

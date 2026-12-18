@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpaceBattle Server — Админ-панель</title>
+  <style>
+    :root {
+      --bg: #070b16;
+      --panel: #0f162c;
+      --panel-2: #162040;
+      --border: #253463;
+      --text: #eaf0ff;
+      --muted: #8ea2cf;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --green: #22c55e;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at 20% 0%, #152148 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: rgba(12, 18, 38, 0.94);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.4px;
+    }
+
+    .status-dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 10px var(--red);
+      transition: all 0.2s;
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .status-dot.warn { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+
+    .metrics { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .pill strong { color: var(--text); }
+
+    .url-bar { display: flex; gap: 6px; align-items: center; }
+    .url-bar input {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-family: var(--mono);
+      font-size: 12px;
+      width: 195px;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.06s, background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #203060; border-color: #3f5aa8; }
+    button:active { transform: scale(0.98); }
+    button.small { padding: 5px 9px; font-size: 11.5px; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.battle {
+      background: linear-gradient(135deg, #0284c7, #7c3aed);
+      border-color: #818cf8;
+      color: #fff;
+      font-weight: 700;
+    }
+    button.danger { background: #7f1d1d; border-color: #ef4444; color: #fff; }
+    button.danger:hover { background: #991b1b; border-color: #f87171; }
+    button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
+    button.success { background: #15803d; border-color: #22c55e; color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .upload {
+      display: inline-block;
+      padding: 5px 9px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--panel-2);
+    }
+    .upload:hover { background: #203060; }
+    .upload input { display: none; }
+    select.migrate {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 14px 18px 18px;
+      max-width: 1280px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .card-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(22, 32, 64, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+    }
+
+    .table-wrap { overflow-x: auto; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 12px;
+      min-width: 720px;
+    }
+
+    th, td {
+      padding: 8px 10px;
+      text-align: left;
+      border-bottom: 1px solid rgba(37, 52, 99, 0.55);
+      white-space: nowrap;
+    }
+    th {
+      color: var(--muted);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: rgba(10, 16, 34, 0.5);
+      position: sticky;
+      top: 0;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.05); }
+    tr.game-finished td { background: rgba(100, 116, 139, 0.10); color: var(--muted); }
+
+    tr.game-finished:hover td { background: rgba(100, 116, 139, 0.16); }
+    td.game-actions { white-space: normal; min-width: 250px; max-width: 290px; }
+    td.game-actions > * { margin: 2px 4px 2px 0; vertical-align: middle; }
+    select.migrate { max-width: 110px; }
+
+    .bar {
+      width: 130px;
+      height: 8px;
+      background: #1b2547;
+
+      border-radius: 999px;
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 7px;
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      transition: width 0.3s ease-out;
+    }
+    .bar-fill.hot { background: linear-gradient(90deg, #d97706, #fbbf24); }
+    .bar-fill.full { background: linear-gradient(90deg, #b91c1c, #ef4444); }
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+
+      text-transform: uppercase;
+    }
+    .b-ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .b-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .b-part { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
+    .b-done { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .muted { color: var(--muted); }
+    .ok { color: #4ade80; }
+    .err { color: #fca5a5; }
+    .hint { padding: 10px 14px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 640px) {
+      main { padding: 10px; }
+
+      .url-bar input { width: 130px; }
+    }
+  </style>
+
+</head>
+
+<body>
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="status-dot"></span>
+      <span>SpaceBattle.Server — Админ-панель воркеров</span>
+    </div>
+    <div class="metrics">
+      <div class="pill">Ready: <strong id="mReady">—</strong></div>
+      <div class="pill">Workers: <strong id="mWorkers">—</strong></div>
+      <div class="pill">Игр: <strong id="mGames">—</strong></div>
+      <div class="pill">Обновлено: <strong id="mTime">—</strong></div>
+    </div>
+
+    <div class="url-bar">
+      <input id="baseUrl" type="text" value="" />
+      <button class="small primary" id="createDefaultBtn" onclick="createDefaultGame()">+ Создать игру</button>
+      <button class="small" onclick="refresh(true)">Обновить</button>
+      <button class="small battle" onclick="openPage('/')">⚔️ На арену</button>
+    </div>
+
+  </header>
+  <main>
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Воркеры и очереди команд</span>
+        <span class="muted" style="font-size:11px;">текущая глубина очереди, загруженность и статистика обработки на каждую партицию; «Стоп» останавливает только этот воркер</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Воркер</th>
+              <th>Состояние</th>
+              <th>Глубина очереди</th>
+              <th>Активность</th>
+              <th>Поступило / Обработано</th>
+              <th>Ошибки</th>
+              <th>Последняя команда</th>
+              <th>Управление</th>
+            </tr>
+          </thead>
+          <tbody id="workersBody">
+            <tr><td colspan="8" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Состояние игр</span>
+        <span class="muted" style="font-size:11px;">каждая живая игра: текущий тик, сколько её команд ждёт в очереди (при остановленных тиках они копятся здесь), статус</span>
+      </div>
+      <div class="table-wrap">
+
+        <table>
+          <thead>
+            <tr>
+              <th>Название</th>
+              <th>Текущий тик</th>
+              <th>Заполненность очереди (команд)</th>
+              <th>Состояние</th>
+              <th>Тики</th>
+            </tr>
+          </thead>
+          <tbody id="gameStateBody">
+            <tr><td colspan="5" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Игры по воркерам</span>
+        <div class="actions">
+          <button class="small" onclick="downloadDump()">⬇ Скачать дамп</button>
+          <label class="small upload">⬆ Восстановить из файла
+
+            <input id="restoreFile" type="file" accept="application/json,.json" onchange="restoreFromFile(this)" />
+          </label>
+          <button class="small" onclick="downloadServerLog()" title="Последние строки журнала сервера (по всем играм)">⬇ Лог сервера</button>
+          <button class="small danger" onclick="shutdownServer()" title="Штатное завершение: снимается дамп всех игр, скачивается лог сервера, затем сервер останавливается">⏻ Остановка сервера</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Игра</th>
+              <th>Воркер</th>
+              <th>Статус</th>
+              <th>Тик</th>
+              <th>AutoTick</th>
+              <th>Участники</th>
+              <th>Кораблей</th>
+              <th>Очередь воркера</th>
+              <th>Миграция</th>
+              <th>Действия</th>
+            </tr>
+          </thead>
+          <tbody id="gamesBody">
+            <tr><td colspan="10" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="dumpStatus" class="hint" hidden></div>
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <span class="card-title">Журнал миграций</span>
+        <span class="muted" style="font-size:11px;">последние переносы игр между воркерами (в памяти сервера, до 100 записей)</span>
+      </div>
+      <div class="table-wrap">
+
+        <table>
+          <thead>
+            <tr>
+              <th>Игра</th>
+              <th>Откуда</th>
+              <th>Куда</th>
+              <th>Запрошено</th>
+              <th>Завершено</th>
+              <th>Длительность</th>
+            </tr>
+          </thead>
+          <tbody id="migrationsBody">
+            <tr><td colspan="6" class="muted">Загрузка…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <div class="hint">
+      Страница автоматически опрашивает <code>GET /admin/state</code> и <code>GET /admin/games/state</code> раз в секунду.
+      «Глубина очереди» — сколько команд ждёт в буфере воркера (с полосой заполненности);
+      «Активность» — сколько команд/сек воркер обработал за последние 5 секунд (полоска — относительно 50 cmd/s); «Поступило / Обработано» — счётчики команд воркера.
+      «Состояние игр» — тик каждой игры и глубина очереди её команд (при остановленных тиках команды копятся и видны здесь).
+      Остановка воркера с играми: «Ост. с переносом» переезд игр на самый свободный воркер, «Ост. с паузой» — игры остаются в реестре с выключенными тиками.
+
+      «+ Создать игру» — шаблонная игра (2 участника, стандартное поле), не чаще раза в секунду.
+    </div>
+  </main>
+  <script>
+    const baseUrlInput = document.getElementById('baseUrl');
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      baseUrlInput.value = window.location.origin;
+    } else {
+      baseUrlInput.value = 'http://localhost:5080';
+
+    }
+    const migrationTargets = new Map();
+    function apiBase() {
+      return baseUrlInput.value.trim().replace(/\/+$/, '');
+    }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    }
+
+    function openPage(url) {
+      window.open(url, '_blank');
+
+    }
+    function fmtTime(iso) {
+      if (!iso) return '<span class="muted">—</span>';
+      try {
+        return new Date(iso).toLocaleTimeString();
+
+      } catch {
+        return escapeHtml(iso);
+      }
+
+    }
+    function queueBar(depth, capacity) {
+      const pct = capacity > 0 ? Math.min(100, Math.round((depth / capacity) * 100)) : 0;
+      const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
+      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${depth}/${capacity}`;
+
+    }
+    function utilBar(throughput) {
+      const tps = Math.max(0, Number(throughput) || 0);
+      const pct = Math.min(100, Math.round(tps / 50 * 100));
+      const cls = pct >= 80 ? 'full' : (pct >= 50 ? 'hot' : '');
+      return `<span class="bar"><span class="bar-fill ${cls}" style="width:${pct}%"></span></span>${tps.toFixed(1)} cmd/s`;
+    }
+    function workerBadge(state) {
+      return state === 'stopped'
+        ? '<span class="badge b-err">остановлен</span>'
+        : '<span class="badge b-ok">работает</span>';
+    }
+
+    async function postJson(url, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`${res.status} ${data.error || 'запрос отклонён'}`);
+      return data;
+    }
+    async function stopWorkerSmart(partition) {
+      const owned = lastAdmin && lastAdmin.games
+        ? lastAdmin.games.filter(g => g.partition === partition).length
+        : 0;
+      const msg = owned > 0
+
+        ? `Остановить воркер #${partition}? Его игры (${owned}) равномерно распределятся по свободным воркерам; если свободных нет — заморозятся и оживут после «Запустить».`
+        : `Остановить воркер #${partition}? Он перестанет обрабатывать команды, пока вы не запустите его снова.`;
+      if (!confirm(msg)) return;
+      try {
+        const result = await postJson(`${apiBase()}/admin/workers/${partition}/stop`, { confirm: true, game_action: 'auto' });
+        const fate = result.games_migrated > 0
+          ? `перенесено игр — ${result.games_migrated}`
+          : result.games_paused > 0 ? `игр заморожено — ${result.games_paused}` : 'игр не было';
+        showDumpStatus(`Воркер #${partition} остановлен (${fate}).`);
+
+        await refresh();
+      } catch (err) {
+        alert('Не удалось остановить воркер #' + partition + ': ' + err);
+        await refresh();
+      }
+    }
+    let createDefaultAt = 0;
+    async function createDefaultGame() {
+      const btn = document.getElementById('createDefaultBtn');
+      const now = Date.now();
+
+      if (now - createDefaultAt < 1000) return;
+      createDefaultAt = now;
+      btn.disabled = true;
+      try {
+        const result = await postJson(`${apiBase()}/admin/games/create-default`, {});
+        showDumpStatus(`Игра ${result.game_id} создана (2 участника, стандартное поле).`);
+        await refresh();
+      } catch (err) {
+        alert('Не удалось создать игру: ' + err);
+      } finally {
+        setTimeout(() => { btn.disabled = false; }, Math.max(0, 1000 - (Date.now() - now)));
+      }
+    }
+    async function startWorker(partition) {
+      try {
+        await postJson(`${apiBase()}/admin/workers/${partition}/start`, {});
+        await refresh();
+      } catch (err) {
+        alert('Не удалось запустить воркер #' + partition + ': ' + err);
+      }
+    }
+    function renderWorkers(admin) {
+      const body = document.getElementById('workersBody');
+      if (!admin.partitions || admin.partitions.length === 0) {
+        body.innerHTML = '<tr><td colspan="8" class="muted">Нет данных</td></tr>';
+        return;
+
+      }
+      const gamesByPartition = new Map((admin.queues || []).map(q => [q.index, q.games]));
+      body.innerHTML = admin.partitions.map(p => {
+        const stopped = p.worker_state === 'stopped';
+        const owned = gamesByPartition.get(p.index) || 0;
+        const stopTitle = owned > 0
+          ? `Остановить воркер: ${owned} игр(ы) распределятся по свободным воркерам (нет свободных — пауза)`
+          : 'Остановить пустой воркер';
+        const control = stopped
+          ? `<button class="small primary" onclick="startWorker(${p.index})">Запустить</button>`
+          : `<button class="small danger" title="${escapeHtml(stopTitle)}" onclick="stopWorkerSmart(${p.index})">Стоп</button>`;
+        return `
+        <tr>
+          <td><span class="badge b-part">W#${p.index}</span></td>
+          <td>${workerBadge(p.worker_state)}</td>
+          <td>${queueBar(p.queue_depth, p.queue_capacity)}</td>
+          <td>${utilBar(p.throughput)}</td>
+          <td>${p.enqueued_total} / <span class="ok">${p.processed_total}</span></td>
+          <td class="${p.rejected_total + p.failed_total > 0 ? 'err' : ''}">${p.rejected_total + p.failed_total}</td>
+
+          <td>${fmtTime(p.last_processed_at)}</td>
+          <td>${control}</td>
+        </tr>
+      `;
+      }).join('');
+    }
+    let lastGameState = { games: [] };
+    async function renderGameState() {
+      const body = document.getElementById('gameStateBody');
+      try {
+
+        const res = await fetch(`${apiBase()}/admin/games/state`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        lastGameState = await res.json();
+      } catch {
+      }
+      const games = lastGameState.games || [];
+      if (games.length === 0) {
+        body.innerHTML = '<tr><td colspan="5" class="muted">Игр нет</td></tr>';
+        return;
+      }
+      const capacity = lastAdmin && lastAdmin.capacity_per_worker ? lastAdmin.capacity_per_worker : 1024;
+      body.innerHTML = games.map(g => {
+        const badge = g.status === 'in_progress'
+          ? '<span class="badge b-ok">идёт</span>'
+          : '<span class="badge b-done">завершена</span>';
+        const tickCtl = g.status !== 'in_progress' ? '<span class="muted">—</span>'
+          : g.auto_tick
+            ? `<button class="small warn" title="Выключить автотики игры" onclick="setGameAutoTick('${escapeHtml(g.game_id)}', false)">⏸ Пауза</button>`
+            : `<button class="small success" title="Включить автотики игры" onclick="setGameAutoTick('${escapeHtml(g.game_id)}', true)">▶ Запуск</button>`;
+        return `
+        <tr>
+          <td><strong>${escapeHtml(g.game_id)}</strong></td>
+          <td>${g.current_tick}</td>
+          <td>${queueBar(g.queue_depth, capacity)}</td>
+          <td>${badge}${g.auto_tick ? '' : ' <span class="muted" title="автотики выключены">· пауза</span>'}</td>
+          <td>${tickCtl}</td>
+        </tr>`;
+      }).join('');
+    }
+    async function setGameAutoTick(gameId, enabled) {
+      try {
+        await postJson(`${apiBase()}/games/${encodeURIComponent(gameId)}/simulation/${enabled ? 'start' : 'stop'}`, {});
+        await renderGameState();
+      } catch (err) {
+
+        alert('Не удалось переключить автотики игры ' + gameId + ': ' + err);
+      }
+    }
+    function migrationSelect(admin, g) {
+      const count = Math.max(1, admin.worker_count);
+      const byIndex = new Map((admin.partitions || []).map(p => [p.index, p]));
+      const selected = migrationTargets.get(g.game_id);
+      const options = [];
+      for (const i of Array.from({ length: count }, (_, index) => index).filter(index => index !== g.partition)) {
+        const stopped = byIndex.get(i)?.worker_state === 'stopped';
+        const current = String(i) === selected ? ' selected' : '';
+        options.push(`<option value="${i}"${current}${stopped ? ' disabled' : ''}>W#${i}${stopped ? ' (остановлен)' : ''}</option>`);
+      }
+      return `<select class="migrate" id="migrate-${escapeHtml(g.game_id)}" onchange="migrationTargets.set('${escapeHtml(g.game_id)}', this.value)">${options.join('')}</select>`;
+    }
+    async function forceEndGame(gameId, partition) {
+      if (!confirm(`Завершить игру ${gameId}? Это действие необратимо.`)) return;
+      const part = (lastAdmin.partitions || []).find(p => p.index === partition);
+      if (part && part.queue_depth > 0 &&
+          !confirm(`У воркера #${partition} ещё ${part.queue_depth} команд(ы) в очереди: они будут потеряны. Продолжить?`)) return;
+      try {
+        const result = await postJson(`${apiBase()}/admin/games/${encodeURIComponent(gameId)}/force-end`, {});
+        await refresh();
+        showDumpStatus(`Игра ${gameId} завершена на тике ${result.tick}. Победитель: ${result.winner || 'ничья'}.`);
+      } catch (err) {
+        alert('Не удалось завершить игру ' + gameId + ': ' + err);
+        await refresh();
+      }
+    }
+    function renderGames(admin) {
+      const body = document.getElementById('gamesBody');
+      if (body.contains(document.activeElement) && document.activeElement.matches('select.migrate')) return;
+      if (!admin.games || admin.games.length === 0) {
+        body.innerHTML = '<tr><td colspan="10" class="muted">Игр нет — создайте игру кнопкой «+ Создать игру» или на арене</td></tr>';
+        return;
+      }
+      const partitionByIdx = new Map((admin.partitions || []).map(p => [p.index, p]));
+      body.innerHTML = admin.games.map(g => {
+        const part = partitionByIdx.get(g.partition);
+        const depth = part ? `${part.queue_depth}/${part.queue_capacity}` : '—';
+        const migrating = g.migration_state === 'migrating';
+        const statusBadge = g.status === 'in_progress'
+
+          ? '<span class="badge b-ok">идёт</span>'
+          : '<span class="badge b-done">завершена</span>';
+        const id = escapeHtml(g.game_id);
+        const forceButton = g.status === 'in_progress'
+          ? `<button class="small danger" ${migrating ? 'disabled title="Игра переносится на другой воркер"' : ''} onclick="forceEndGame('${id}', ${g.partition})">Завершить игру</button>`
+          : '';
+        const finishedCls = g.status !== 'in_progress' ? 'game-finished' : '';
+        return `
+        <tr class="${finishedCls}">
+          <td><strong>${id}</strong></td>
+
+          <td><span class="badge b-part">W#${g.partition}</span></td>
+          <td>${statusBadge}</td>
+          <td>${g.tick}</td>
+          <td>${g.auto_tick ? '<span class="ok">ON</span>' : '<span class="muted">off</span>'}</td>
+          <td>${g.fuel_enabled ? '<span class="ok">ON</span>' : '<span class="muted">off</span>'}</td>
+          <td>${(g.participants || []).map(escapeHtml).join(', ')}</td>
+          <td>${g.ship_count}</td>
+          <td>${depth}</td>
+          <td>${migrating ? `<span class="badge b-done">→ W#${g.migration_target_partition}</span>` : '<span class="muted">нет</span>'}</td>
+          <td class="game-actions">
+            <button class="small primary" onclick="openPage('/?game=${encodeURIComponent(g.game_id)}')">Открыть бой</button>
+            ${migrationSelect(admin, g)}
+
+            <button class="small" ${migrating ? 'disabled' : ''} onclick="migrateSelected('${id}')">Перенести</button>
+            <button class="small" title="История всех команд игры (текстовый файл)" onclick="downloadGameLog('${id}')">⬇ Лог</button>
+            ${forceButton}
+          </td>
+        </tr>`;
+      }).join('');
+    }
+    async function migrateSelected(gameId) {
+      const select = document.getElementById(`migrate-${gameId}`);
+      const partition = Number(select.value);
+      const url = `${apiBase()}/admin/games/${encodeURIComponent(gameId)}/migrate`;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ partition })
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${res.status} ${data.error || ''}`);
+        await refresh();
+      } catch (err) {
+        alert('Не удалось перенести ' + gameId + ': ' + err);
+      }
+    }
+    function showDumpStatus(text) {
+      const box = document.getElementById('dumpStatus');
+      box.textContent = text;
+      box.hidden = false;
+    }
+    async function downloadText(url, fallbackName) {
+      const res = await fetch(url);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(`${res.status} ${data.error || ''}`);
+      }
+      const text = await res.text();
+      const name = res.headers.get('content-disposition')?.match(/filename="?([^";]+)"?/)?.[1] || fallbackName;
+      const blob = new Blob([text], { type: 'text/plain; charset=utf-8' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    }
+    async function downloadServerLog() {
+      try {
+        await downloadText(`${apiBase()}/admin/log`, 'server-log.txt');
+        showDumpStatus('Лог сервера сохранён.');
+      } catch (err) {
+        alert('Не получилось скачать лог сервера: ' + err);
+      }
+    }
+    async function downloadGameLog(gameId) {
+      try {
+        await downloadText(`${apiBase()}/admin/games/${encodeURIComponent(gameId)}/log`, `game-${gameId}-log.txt`);
+      } catch (err) {
+        alert('Не получилось скачать лог игры ' + gameId + ': ' + err);
+      }
+    }
+
+    async function shutdownServer() {
+      if (!confirm('Остановить сервер штатно?\nСнимется дамп всех игр и скачается лог сервера; после этого сервер завершит работу.')) return;
+      try {
+        await downloadDump();
+        await downloadServerLog();
+        showDumpStatus('Дамп и лог скачаны. Сервер останавливается — через несколько секунд панель уйдёт в offline.');
+        await fetch(`${apiBase()}/admin/shutdown`, { method: 'POST' }).catch(() => {});
+      } catch (err) {
+        alert('Не получилось остановить сервер: ' + err);
+      }
+    }
+    async function downloadDump() {
+      try {
+        const res = await fetch(`${apiBase()}/admin/dump`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`${res.status} ${data.error || ''}`);
+        const bytes = Number(res.headers.get('X-Dump-Size-Bytes')) || 0;
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const link = document.createElement('a');
+
+        link.href = URL.createObjectURL(blob);
+        link.download = `spacebattle-dump-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+
+        showDumpStatus(`Дамп сохранён: игр — ${data.length}, ${bytes} байт.`);
+      } catch (err) {
+        alert('Не получилось сделать дамп: ' + err);
+      }
+    }
+    async function restoreFromFile(input) {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      if (!confirm(`Восстановить игры из файла ${file.name}? Существующие игры не будут перезаписаны.`)) return;
+      try {
+        const res = await fetch(`${apiBase()}/admin/restore`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: await file.text()
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const details = (data.errors || []).map(e => `#${e.index}: ${e.error || JSON.stringify(e)}`).join('; ');
+          throw new Error(`${res.status} ${data.error || ''}${details ? ' — ' + details : ''}`);
+        }
+        showDumpStatus(`Восстановлено игр: ${data.restored_games}, пропущено (уже существуют): ${data.skipped_existing}.`);
+
+        await refresh();
+      } catch (err) {
+        alert('Не получилось восстановить: ' + err);
+      }
+      await refresh();
+    }
+    function renderMigrations(admin) {
+      const body = document.getElementById('migrationsBody');
+      const rows = admin.migrations || [];
+
+      if (rows.length === 0) {
+        body.innerHTML = '<tr><td colspan="6" class="muted">Миграций ещё не было</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map(m => {
+        const ms = new Date(m.completed_at) - new Date(m.requested_at);
+        const msText = !Number.isFinite(ms) ? '—'
+          : ms === 0 ? '< 0.1 мс'
+          : ms < 10 ? ms.toFixed(1) + ' мс'
+
+          : Math.round(ms) + ' мс';
+        return `
+        <tr>
+          <td><strong>${escapeHtml(m.game_id)}</strong></td>
+          <td><span class="badge b-part">W#${m.from_partition}</span></td>
+          <td><span class="badge b-part">W#${m.to_partition}</span></td>
+          <td>${fmtTime(m.requested_at)}</td>
+          <td>${fmtTime(m.completed_at)}</td>
+          <td>${msText}</td>
+        </tr>`;
+      }).join('');
+    }
+    let refreshing = false;
+    let lastAdmin = null;
+
+    async function refresh(manual = false) {
+      if (refreshing) return;
+      refreshing = true;
+      const dot = document.getElementById('statusDot');
+      try {
+        const res = await fetch(`${apiBase()}/admin/state`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const admin = await res.json();
+        lastAdmin = admin;
+        document.getElementById('mReady').textContent = admin.ready ? 'ready' : 'not_ready';
+        document.getElementById('mWorkers').textContent = `${admin.worker_count} × ${admin.capacity_per_worker}`;
+        document.getElementById('mGames').textContent = (admin.games || []).length;
+        document.getElementById('mTime').textContent = new Date().toLocaleTimeString();
+        dot.className = 'status-dot ' + (admin.ready ? 'ok' : 'warn');
+        renderWorkers(admin);
+        renderGameState();
+        renderGames(admin);
+        renderMigrations(admin);
+        if (admin.maintenance) {
+          showDumpStatus(`Сервер в режиме обслуживания (${admin.maintenance === 'dump' ? 'дамп' : 'восстановление'}): новые команды временно не принимаются.`);
+        }
+      } catch (err) {
+
+        dot.className = 'status-dot';
+        document.getElementById('mReady').textContent = 'offline';
+        if (manual) alert('Не удалось получить /admin/state: ' + err);
+      } finally {
+        refreshing = false;
+      }
+    }
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

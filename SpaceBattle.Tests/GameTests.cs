@@ -133,7 +133,7 @@ public class GameTests : IDisposable
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
             "ExceptionHandler.Handle",
-            (object[] args) => (object)mockHandle.Object 
+            (object[] args) => (object)mockHandle.Object
         ).Execute();
 
         var cmd2 = new Mock<SpaceBattle.Lib.ICommand>();
