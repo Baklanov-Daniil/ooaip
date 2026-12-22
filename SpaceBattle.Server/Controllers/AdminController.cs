@@ -36,10 +36,11 @@ public sealed class AdminController(GameApiService api, ICommandQueueState queue
     [HttpPost("shutdown")]
     public async Task<IActionResult> Shutdown(CancellationToken ct) => FromOperation(await api.ShutdownAsync(ct));
     [HttpPost("restore")]
-    public async Task<IActionResult> Restore(CancellationToken ct) =>
-        // Лимит тела для restore ставится в пайплайне (до начала чтения тела), а не здесь:
-        // после прочтения буфера модернизировать MaxRequestBodySize уже нельзя.
-        FromOperation(await api.RestoreAsync(Request.Body, Request.ContentLength, ct));
+    public async Task<IActionResult> Restore(CancellationToken ct)
+    {
+        HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize = AdminProtocol.RestoreMaxBodyBytes;
+        return FromOperation(await api.RestoreAsync(Request.Body, Request.ContentLength, ct));
+    }
     [HttpPost("games/{gameId}/migrate")]
     public async Task<IActionResult> Migrate(string gameId, [FromBody] MigrateGameRequest request, CancellationToken ct) =>
         FromOperation(await api.MigrateAsync(gameId, request, ct));
