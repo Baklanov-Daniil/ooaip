@@ -26,6 +26,17 @@ public static class ServerHost
                     new SpaceBattle.Server.Contracts.ErrorResponse("Invalid request body"));
             };
         });
+        // Битый JSON вида [{"gameId": без закрывающей скобки ломал JQuery-провайдер значений
+        // ещё до обработчика: тот парсит квадратные скобки как JQuery-синтаксис и бросает
+        // ArgumentException (500). JSON-эндпоинты этот провайдер не используют — выключаем.
+        builder.Services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
+        {
+            for (var i = options.ValueProviderFactories.Count - 1; i >= 0; i--)
+            {
+                if (options.ValueProviderFactories[i] is Microsoft.AspNetCore.Mvc.ModelBinding.JQueryFormValueProviderFactory)
+                    options.ValueProviderFactories.RemoveAt(i);
+            }
+        });
         var app = builder.Build();
         ConfigurePipeline(app);
         return app;
@@ -90,6 +101,14 @@ public static class ServerHost
     }
     private static void ConfigurePipeline(WebApplication app)
     {
+        // Лимит тела для restore ставится здесь (до первого чтения тела запроса):
+        // повысить MaxRequestBodySize внутри контроллера уже поздно (InvalidOperationException).
+        app.Use(async (context, next) =>
+        {
+            if (HttpMethods.IsPost(context.Request.Path) && context.Request.Path == "/admin/restore")
+                context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = AdminProtocol.RestoreMaxBodyBytes;
+            await next();
+        });
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.UseMiddleware<UnhandledExceptionMiddleware>();

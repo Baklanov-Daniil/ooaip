@@ -205,7 +205,7 @@ try:
     check('журнал миграций получил запись', any(m['game_id'] == 'smoke-v6-frozen' and m['to_partition'] == target
                                                for m in admin()['migrations']), admin()['migrations'][:2])
     code, raw, headers = call('GET', '/')
-    check('«/» отдаёт арену', code == 200 and b'game=' in raw and len(raw) > 1000, (code, len(raw)))
+    check('«/» отдаёт арену', code == 200 and b'gameId' in raw and len(raw) > 1000, (code, len(raw)))
     code, raw, _ = call('GET', '/admin.html')
     check('админ-панель: секция «Состояние игр», колонка «Управление», нет location.href',
           code == 200 and 'Состояние игр'.encode() in raw and '<th>Управление</th>'.encode() in raw and b'location.href' not in raw,

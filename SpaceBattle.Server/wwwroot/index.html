@@ -6,17 +6,17 @@
   <title>SpaceBattle Server — Live AI Battle Arena</title>
   <style>
     :root {
-      --bg: #070b16;
-      --panel: #0f162c;
-      --panel-2: #162040;
-      --border: #253463;
-      --text: #eaf0ff;
-      --muted: #8ea2cf;
-      --cyan: #38bdf8;
-      --amber: #f59e0b;
-      --green: #22c55e;
-      --red: #ef4444;
-      --purple: #a78bfa;
+      --bg: #0a0a0a;
+      --panel: #141414;
+      --panel-2: #1d1d1d;
+      --border: #333333;
+      --text: #f2f2f2;
+      --muted: #8a8a8a;
+      --cyan: #d4d4d4;
+      --amber: #9e9e9e;
+      --green: #bdbdbd;
+      --red: #a3a3a3;
+      --purple: #737373;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
@@ -25,7 +25,7 @@
     body {
       margin: 0;
       font-family: var(--sans);
-      background: radial-gradient(circle at 20% 0%, #152148 0%, var(--bg) 60%);
+      background: #0a0a0a;
       color: var(--text);
       min-height: 100vh;
       display: flex;
@@ -39,7 +39,7 @@
       justify-content: space-between;
       gap: 10px;
       padding: 10px 18px;
-      background: rgba(12, 18, 38, 0.94);
+      background: rgba(16, 16, 16, 0.94);
       border-bottom: 1px solid var(--border);
       position: sticky;
       top: 0;
@@ -51,7 +51,7 @@
       align-items: center;
       gap: 10px;
       font-weight: 800;
-      font-size: 15px;
+      font-size: 13px;
       letter-spacing: 0.4px;
     }
 
@@ -59,12 +59,12 @@
       width: 11px;
       height: 11px;
       border-radius: 50%;
-      background: var(--red);
-      box-shadow: 0 0 10px var(--red);
+      background: #a3a3a3;
+      box-shadow: none;
       transition: all 0.2s;
     }
-    .status-dot.ok { background: var(--green); box-shadow: 0 0 12px var(--green); }
-    .status-dot.warn { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+    .status-dot.ok { background: #e5e5e5; box-shadow: none; }
+    .status-dot.warn { background: #9e9e9e; box-shadow: none; }
 
     .metrics {
       display: flex;
@@ -79,7 +79,7 @@
       background: var(--panel-2);
       border: 1px solid var(--border);
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 10px;
       color: var(--muted);
     }
     .pill strong { color: var(--text); }
@@ -96,7 +96,7 @@
       border-radius: 6px;
       padding: 5px 9px;
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 10.5px;
       width: 195px;
     }
 
@@ -104,8 +104,8 @@
       flex: 1;
       display: grid;
       grid-template-columns: minmax(460px, 1.45fr) minmax(350px, 1fr);
-      gap: 14px;
-      padding: 14px 18px 18px;
+      gap: 10px;
+      padding: 10px 12px 12px;
     }
     main > * { min-width: 0; }
     @media (max-width: 1080px) {
@@ -128,7 +128,7 @@
     .card-header {
       padding: 10px 14px;
       border-bottom: 1px solid var(--border);
-      background: rgba(22, 32, 64, 0.65);
+      background: rgba(28, 28, 28, 0.65);
 
       display: flex;
       align-items: center;
@@ -137,7 +137,7 @@
       flex-wrap: wrap;
     }
     .card-title {
-      font-size: 12px;
+      font-size: 10.5px;
       font-weight: 700;
       text-transform: uppercase;
 
@@ -149,7 +149,7 @@
       flex: 1;
       min-height: 520px;
 
-      background: #040711;
+      background: #050505;
     }
     canvas {
       display: block;
@@ -169,16 +169,16 @@
       pointer-events: none;
     }
     .fighter-card {
-      background: rgba(8, 13, 28, 0.85);
+      background: rgba(10, 10, 10, 0.85);
       border: 1px solid var(--border);
       border-top: 3px solid var(--cyan);
 
       border-radius: 10px;
-      padding: 9px 12px;
-      min-width: 215px;
+      padding: 8px 10px;
+      min-width: 190px;
       backdrop-filter: blur(6px);
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 10px;
     }
     .fighter-card.p2 { border-top-color: var(--amber); }
     .fighter-head {
@@ -188,11 +188,11 @@
 
       font-weight: 700;
       margin-bottom: 6px;
-      font-size: 12.5px;
+      font-size: 11px;
     }
     .hp-bar {
       height: 8px;
-      background: #1b2547;
+      background: #2a2a2a;
       border-radius: 999px;
 
       overflow: hidden;
@@ -200,11 +200,11 @@
     }
     .hp-fill {
       height: 100%;
-      background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+      background: linear-gradient(90deg, #6b6b6b, #d9d9d9);
       transition: width 0.15s ease-out;
     }
     .fighter-card.p2 .hp-fill {
-      background: linear-gradient(90deg, #d97706, #fbbf24);
+      background: linear-gradient(90deg, #6f6f6f, #a6a6a6);
     }
     .victory-banner {
       position: absolute;
@@ -213,7 +213,7 @@
 
       align-items: center;
       justify-content: center;
-      background: rgba(4, 7, 17, 0.65);
+      background: rgba(0, 0, 0, 0.65);
       backdrop-filter: blur(4px);
     }
     .victory-banner.show { display: flex; }
@@ -223,9 +223,9 @@
       border-radius: 16px;
       padding: 24px 34px;
       text-align: center;
-      box-shadow: 0 0 40px rgba(56, 189, 248, 0.25);
+      box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
     }
-    .victory-box h2 { margin: 0 0 8px; font-size: 24px; }
+    .victory-box h2 { margin: 0 0 8px; font-size: 20px; }
     .victory-box p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
     a.log-offer {
       display: inline-block;
@@ -262,7 +262,7 @@
       flex-direction: column;
       gap: 4px;
 
-      font-size: 11.5px;
+      font-size: 10px;
       color: var(--muted);
     }
     input[type="text"], input[type="number"], select {
@@ -273,7 +273,7 @@
       border-radius: 7px;
       padding: 7px 9px;
       font-family: var(--mono);
-      font-size: 12.5px;
+      font-size: 11px;
     }
     button {
       border: 1px solid var(--border);
@@ -282,41 +282,41 @@
 
       border-radius: 8px;
       padding: 8px 11px;
-      font-size: 12.5px;
+      font-size: 11px;
       font-weight: 600;
       cursor: pointer;
       transition: transform 0.06s, background 0.15s, border-color 0.15s;
     }
-    button:hover { background: #203060; border-color: #3f5aa8; }
+    button:hover { background: #2a2a2a; border-color: #5c5c5c; }
     button:active { transform: scale(0.98); }
-    button.small { padding: 5px 9px; font-size: 11.5px; }
-    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-    button.primary:hover { background: #0369a1; }
+    button.small { padding: 4px 8px; font-size: 10px; }
+    button.primary { background: #2e2e2e; border-color: #8f8f8f; color: #fff; }
+    button.primary:hover { background: #3a3a3a; }
     button.battle {
-      background: linear-gradient(135deg, #0284c7, #7c3aed);
-      border-color: #818cf8;
+      background: #3f3f3f;
+      border-color: #9a9a9a;
       color: #fff;
       font-weight: 700;
     }
-    button.battle:hover { filter: brightness(1.1); }
-    button.success { background: #15803d; border-color: #22c55e; color: #fff; }
-    button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
-    button.warn { background: #92400e; border-color: #f59e0b; color: #fff; }
+    button.battle:hover { background: #4a4a4a; }
+    button.success { background: #2f2f2f; border-color: #8f8f8f; color: #fff; }
+    button.danger { background: #2f2f2f; border-color: #c9c9c9; color: #fff; }
+    button.warn { background: #2f2f2f; border-color: #9e9e9e; color: #fff; }
     .log-card { flex: 0 0 auto; }
     .log-list {
       height: 235px;
       overflow-y: auto;
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 10px;
     }
 
     .log-item {
       padding: 7px 12px;
-      border-bottom: 1px solid rgba(37, 52, 99, 0.55);
+      border-bottom: 1px solid rgba(51, 51, 51, 0.55);
       cursor: pointer;
     }
-    .log-item:hover { background: rgba(56, 189, 248, 0.07); }
-    .log-item.selected { background: rgba(56, 189, 248, 0.14); }
+    .log-item:hover { background: rgba(255, 255, 255, 0.05); }
+    .log-item.selected { background: rgba(255, 255, 255, 0.12); }
     .log-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
     .log-sub { margin-top: 3px; color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; }
     .badge {
@@ -327,20 +327,20 @@
       font-weight: 700;
       text-transform: uppercase;
     }
-    .b-ok { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
-    .b-p1 { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .b-ok { background: rgba(255, 255, 255, 0.10); color: #e5e5e5; border: 1px solid rgba(255, 255, 255, 0.28); }
+    .b-p1 { background: rgba(255, 255, 255, 0.14); color: #f0f0f0; border: 1px solid rgba(255, 255, 255, 0.45); }
 
-    .b-p2 { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
-    .b-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
-    .b-part { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
+    .b-p2 { background: rgba(255, 255, 255, 0.05); color: #9e9e9e; border: 1px solid rgba(255, 255, 255, 0.25); }
+    .b-err { background: rgba(255, 255, 255, 0.06); color: #b5b5b5; border: 1px dashed rgba(255, 255, 255, 0.35); }
+    .b-part { background: rgba(255, 255, 255, 0.08); color: #c4c4c4; border: 1px solid rgba(255, 255, 255, 0.22); }
     pre.inspector {
       margin: 0;
       padding: 10px 12px;
-      background: #040711;
+      background: #050505;
       border-top: 1px solid var(--border);
       font-family: var(--mono);
       font-size: 11px;
-      color: #cbd5e1;
+      color: #c4c4c4;
       height: 135px;
       overflow: auto;
 
@@ -365,7 +365,7 @@
       <input id="baseUrl" type="text" value="http://localhost:5080" />
       <button class="small" onclick="checkHealth()">Ping</button>
 
-      <button class="small" onclick="window.open('/admin.html', '_blank')">🛖 Админ-панель</button>
+      <button class="small" onclick="window.open('/admin.html', '_blank')">Админ-панель</button>
     </div>
   </header>
   <main>
@@ -402,14 +402,14 @@
         <div class="card-header">
 
           <span class="card-title">Параллельный бой двух ИИ</span>
-          <span style="font-size:11px; color:var(--muted);">2 независимых async-клиента → POST /command</span>
+          <span style="font-size:10px; color:var(--muted);">2 независимых async-клиента → POST /command</span>
         </div>
         <div class="body">
           <div class="ai-cta-row">
-            <button class="battle" id="btnDuel" onclick="startAiDuel()">⚔️ Запустить дуэль 2 ИИ</button>
+            <button class="battle" id="btnDuel" onclick="startAiDuel()">Запустить дуэль 2 ИИ</button>
             <button class="danger" onclick="stopAiDuel()">Стоп ИИ</button>
           </div>
-          <div style="font-size:11px; color:var(--muted); margin-top:6px;">
+          <div style="font-size:10px; color:var(--muted); margin-top:6px;">
             Дуэль двух ИИ: два независимых async-агента стреляют и маневрируют одновременно.
 
           </div>
@@ -417,8 +417,8 @@
             <label>
               Игрок (ручное управление)
               <select id="username" onchange="syncShipSelector()">
-                <option value="player1">player1 (Alpha / циановый)</option>
-                <option value="player2">player2 (Omega / янтарный)</option>
+                <option value="player1">player1 (Alpha)</option>
+                <option value="player2">player2 (Omega)</option>
               </select>
             </label>
             <label>
@@ -447,13 +447,13 @@
           </div>
           <div class="row-3">
             <button class="success" onclick="sendCmd('Thrust', getVelArgs())">Thrust</button>
-            <button class="primary" onclick="sendCmd('Fire', {})">🔥 Fire</button>
+            <button class="primary" onclick="sendCmd('Fire', {})">Fire</button>
             <button class="danger" onclick="sendCmd('Stop', {})">Stop</button>
             <button onclick="sendCmd('Rotate', degToRotateArgs(+1))">Rotate +</button>
             <button onclick="sendCmd('Rotate', degToRotateArgs(-1))">Rotate -</button>
             <button onclick="sendCmd('Move', getVelArgs())">Move</button>
           </div>
-          <div style="font-size:11px;color:var(--muted);">
+          <div style="font-size:10px;color:var(--muted);">
 
             Команды движения/поворота/огня попадают в очередь игры и применяются на следующем тике —
             физика (границы арены, столкновения) выполняется только внутри тика.
@@ -474,7 +474,7 @@
         <div class="card-header">
           <span class="card-title">Создание игры с файлом правил (txt → JSON)</span>
 
-          <span style="font-size:11px; color:var(--muted);">правила для каждого объекта → адаптеры и макрокоманды</span>
+          <span style="font-size:10px; color:var(--muted);">правила для каждого объекта → адаптеры и макрокоманды</span>
         </div>
         <div class="body">
           <div class="row-2">
@@ -507,14 +507,14 @@
             </label>
           </div>
           <div class="row-2">
-            <button class="battle" id="btnCreateGame" onclick="createGame()">🚀 Создать игру по правилам</button>
+            <button class="battle" id="btnCreateGame" onclick="createGame()">Создать игру по правилам</button>
             <button class="warn" onclick="fillDefaultRulesTemplate()">Шаблон правил</button>
           </div>
           <label>
             Правила (текст из файла, можно править вручную; пусто — играть по умолчанию)
-            <textarea id="rulesText" rows="7" spellcheck="false" style="width:100%; font-family:var(--mono); font-size:11.5px; background:var(--bg); border:1px solid var(--border); color:var(--text); border-radius:7px; padding:8px;"></textarea>
+            <textarea id="rulesText" rows="7" spellcheck="false" style="width:100%; font-family:var(--mono); font-size:10px; background:var(--bg); border:1px solid var(--border); color:var(--text); border-radius:7px; padding:7px;"></textarea>
           </label>
-          <div id="rulesStatus" style="font-size:11px; color:var(--muted);">Файл правил не выбран — игра будет создана с параметрами по умолчанию.</div>
+          <div id="rulesStatus" style="font-size:10px; color:var(--muted);">Файл правил не выбран — игра будет создана с параметрами по умолчанию.</div>
         </div>
       </section>
       <section class="card log-card">
@@ -524,7 +524,7 @@
           <button class="small" onclick="clearLogs()">Очистить</button>
         </div>
         <div id="logList" class="log-list"></div>
-        <pre id="inspector" class="inspector">Нажмите «⚔️ Запустить дуэль 2 ИИ», чтобы увидеть одновременную работу двух кораблей. Команды адресуются ключами игры и игрока (game_key / user_keys).</pre>
+        <pre id="inspector" class="inspector">Нажмите «Запустить дуэль 2 ИИ», чтобы увидеть одновременную работу двух кораблей. Команды адресуются ключами игры и игрока (game_key / user_keys).</pre>
 
       </section>
     </div>
@@ -563,7 +563,7 @@
       const gameParam = params.get('game');
       if (gameParam) document.getElementById('gameId').value = gameParam;
     }
-    const PARTICIPANT_COLORS = ['#38bdf8', '#f59e0b', '#a78bfa', '#22c55e', '#f472b6', '#fbbf24'];
+    const PARTICIPANT_COLORS = ['#e8e8e8', '#8f8f8f', '#c0c0c0', '#6f6f6f', '#d9d9d9', '#a6a6a6'];
     function participantColor(username) {
 
       if (appState.snapshot) {
@@ -571,8 +571,8 @@
         const idx = participants.indexOf(username);
         if (idx >= 0) return PARTICIPANT_COLORS[idx % PARTICIPANT_COLORS.length];
       }
-      if (username === 'player1') return '#38bdf8';
-      if (username === 'player2') return '#f59e0b';
+      if (username === 'player1') return '#e8e8e8';
+      if (username === 'player2') return '#8f8f8f';
 
       return PARTICIPANT_COLORS[2];
     }
@@ -789,7 +789,7 @@
             appState.keyLoggedFor = snap.game_key;
             addLog({
               httpStatus: 200,
-              label: '🔑 КЛЮЧИ',
+              label: 'КЛЮЧИ',
               summary: `game_key=${snap.game_key} · user_keys=${JSON.stringify(snap.user_keys || {})}`,
               details: { game_key: snap.game_key, user_keys: snap.user_keys }
             });
@@ -802,8 +802,8 @@
         const banner = document.getElementById('victoryBanner');
         if (snap.status === 'finished') {
           document.getElementById('victoryTitle').textContent = snap.winner
-            ? `🏆 Победитель: ${snap.winner}`
-            : '🤝 Ничья';
+            ? `Победитель: ${snap.winner}`
+            : 'Ничья';
           document.getElementById('victorySub').textContent = `Матч завершён на тике #${snap.tick}`;
           banner.classList.add('show');
           if (appState.aiRunning) stopAiDuel();
@@ -821,7 +821,7 @@
       const link = document.createElement('a');
       link.href = `${apiBase()}/admin/games/${encodeURIComponent(gameId)}/log`;
       link.className = 'log-offer';
-      link.textContent = `⬇ Скачать лог игры «${gameId}» (история всех команд)`;
+      link.textContent = `Скачать лог игры «${gameId}» (история всех команд)`;
       link.addEventListener('click', e => {
         e.preventDefault();
         downloadGameLogText(gameId);
@@ -872,24 +872,24 @@
         if (ev.type === 'reset') {
           appState.trails = {};
         } else if (ev.type === 'hit') {
-          spawnExplosion(ev.x, ev.y, '#fb7185', 22, 1.4);
-          addLog({ httpStatus: 200, actor: ev.actor, label: `💥 HIT → ${ev.target}`, summary: ev.message, details: ev });
+          spawnExplosion(ev.x, ev.y, '#d9d9d9', 22, 1.4);
+          addLog({ httpStatus: 200, actor: ev.actor, label: `HIT → ${ev.target}`, summary: ev.message, details: ev });
         } else if (ev.type === 'destroyed') {
-          spawnExplosion(ev.x, ev.y, '#ef4444', 55, 2.8);
-          addLog({ httpStatus: 200, actor: ev.actor, label: `☠️ DESTROYED ${ev.target}`, summary: ev.message, details: ev });
+          spawnExplosion(ev.x, ev.y, '#ffffff', 55, 2.8);
+          addLog({ httpStatus: 200, actor: ev.actor, label: `DESTROYED ${ev.target}`, summary: ev.message, details: ev });
         } else if (ev.type === 'victory') {
-          addLog({ httpStatus: 200, actor: ev.actor, label: `🏆 VICTORY`, summary: ev.message, details: ev });
+          addLog({ httpStatus: 200, actor: ev.actor, label: `VICTORY`, summary: ev.message, details: ev });
         } else if (ev.type === 'collision') {
-          spawnExplosion(ev.x, ev.y, '#fde047', 30, 1.8);
-          addLog({ httpStatus: 200, actor: ev.actor, label: `💥 COLLISION ${ev.actor} ⇄ ${ev.target}`, summary: ev.message, details: ev });
+          spawnExplosion(ev.x, ev.y, '#bdbdbd', 30, 1.8);
+          addLog({ httpStatus: 200, actor: ev.actor, label: `COLLISION ${ev.actor} → ${ev.target}`, summary: ev.message, details: ev });
 
         } else if (ev.type === 'out_of_fuel') {
-          addLog({ httpStatus: 200, actor: ev.actor, label: `⛽ OUT OF FUEL ${ev.target ?? ''}`, summary: ev.message, details: ev });
+          addLog({ httpStatus: 200, actor: ev.actor, label: `OUT OF FUEL ${ev.target ?? ''}`, summary: ev.message, details: ev });
         } else if (ev.type === 'cooldown') {
-          addLog({ httpStatus: 200, actor: ev.actor, label: `🕒 FIRE COOLDOWN`, summary: ev.message, details: ev });
+          addLog({ httpStatus: 200, actor: ev.actor, label: `FIRE COOLDOWN`, summary: ev.message, details: ev });
 
         } else if (ev.type === 'migrated') {
-          addLog({ httpStatus: 200, label: '🔀 MIGRATED', summary: ev.message, details: ev });
+          addLog({ httpStatus: 200, label: 'MIGRATED', summary: ev.message, details: ev });
 
         }
       }
@@ -900,8 +900,8 @@
         const pct = Math.max(0, Math.min(100, (ship.hp / ship.max_hp) * 100));
         const fuelBlock = ship.fuel !== null && ship.fuel !== undefined && ship.max_fuel
 
-          ? `<div class="hp-bar" style="margin-top:4px;"><div class="hp-fill" style="width:${Math.max(0, Math.min(100, (ship.fuel / ship.max_fuel) * 100))}%; background:linear-gradient(90deg,#65a30d,#84cc16);"></div></div>
-             <div style="color:var(--muted);">⛽ fuel: ${ship.fuel}/${ship.max_fuel}</div>`
+          ? `<div class="hp-bar" style="margin-top:4px;"><div class="hp-fill" style="width:${Math.max(0, Math.min(100, (ship.fuel / ship.max_fuel) * 100))}%; background:linear-gradient(90deg,#6f6f6f,#c0c0c0);"></div></div>
+             <div style="color:var(--muted);">fuel: ${ship.fuel}/${ship.max_fuel}</div>`
           : '';
         return `
           <div class="fighter-head">
@@ -927,7 +927,7 @@
       const rulesInfo = document.getElementById('rulesInfo');
       if (rulesInfo) {
         rulesInfo.innerHTML = snap.fuel_enabled
-          ? '<option>⛽ топливо включено (правила игры)</option>'
+          ? '<option>топливо включено (правила игры)</option>'
           : '<option>без файла правил (по умолчанию)</option>';
       }
     }
@@ -1084,11 +1084,11 @@
 
       try {
         JSON.parse(text);
-        status.textContent = '✓ Правила — валидный JSON. Игра будет создана по этим правилам.';
+        status.textContent = 'Правила — валидный JSON. Игра будет создана по этим правилам.';
         status.style.color = 'var(--green)';
         return true;
       } catch (err) {
-        status.textContent = `✗ Файл правил не является валидным JSON: ${err.message}`;
+        status.textContent = `Файл правил не является валидным JSON: ${err.message}`;
 
         status.style.color = 'var(--red)';
         return false;
@@ -1138,7 +1138,7 @@
           httpStatus: res.status,
           label: `Игра «${createdId}» создана`,
 
-          summary: `кораблей: ${data.ships?.length ?? '—'}${data.fuel_enabled ? ' · ⛽ топливо включено' : ''}`,
+          summary: `кораблей: ${data.ships?.length ?? '—'}${data.fuel_enabled ? ' · топливо включено' : ''}`,
           details: { request: body, response: data }
         });
         const userSelect = document.getElementById('username');
@@ -1334,7 +1334,7 @@
     }
     function spawnExplosion(gx, gy, color, count, radius) {
       spawnParticles(gx, gy, color, count, 0.25);
-      spawnParticles(gx, gy, '#fde047', Math.floor(count / 2), 0.18);
+      spawnParticles(gx, gy, '#bdbdbd', Math.floor(count / 2), 0.18);
       appState.shockwaves.push({ x: gx, y: gy, r: 0.2, maxR: radius, life: 1.0, color });
     }
     const canvas = document.getElementById('arena');
@@ -1362,7 +1362,7 @@
       const h = canvas.clientHeight;
       ctx.clearRect(0, 0, w, h);
       for (const st of stars) {
-        ctx.fillStyle = `rgba(210, 228, 255, ${st.a})`;
+        ctx.fillStyle = `rgba(220, 220, 220, ${st.a})`;
         ctx.beginPath();
         ctx.arc(st.x * w, st.y * h, st.r, 0, Math.PI * 2);
         ctx.fill();
@@ -1393,7 +1393,7 @@
         ctx.beginPath(); ctx.moveTo(left, sy); ctx.lineTo(right, sy); ctx.stroke();
       }
 
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.lineWidth = 2;
       ctx.strokeRect(left, top, right - left, bottom - top);
       const alpha = Math.min(1, (performance.now() - appState.snapshotReceivedAt) / appState.tickIntervalMs);
@@ -1422,7 +1422,7 @@
           const gy = prevProj ? prevProj.position[1] + (proj.position[1] - prevProj.position[1]) * alpha : proj.position[1];
           const [sx, sy] = toScreen(gx, gy);
 
-          const color = proj.owner === 'player1' ? '#7dd3fc' : '#fde047';
+          const color = proj.owner === 'player1' ? '#f0f0f0' : '#9e9e9e';
           const [tx, ty] = toScreen(gx - proj.velocity[0] * 0.55, gy - proj.velocity[1] * 0.55);
           ctx.strokeStyle = color;
           ctx.lineWidth = 3;
@@ -1447,7 +1447,7 @@
           const [sx, sy] = toScreen(gx, gy);
           const color = participantColor(ship.username);
           if (!ship.is_alive) {
-            ctx.strokeStyle = '#ef4444';
+            ctx.strokeStyle = '#9e9e9e';
             ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(sx - 9, sy - 9); ctx.lineTo(sx + 9, sy + 9);
@@ -1493,7 +1493,7 @@
           ctx.fillStyle = 'rgba(0,0,0,0.6)';
 
           ctx.fillRect(sx - barW / 2, sy - 24, barW, 5);
-          ctx.fillStyle = pct > 0.4 ? color : '#ef4444';
+          ctx.fillStyle = pct > 0.4 ? color : '#f5f5f5';
           ctx.fillRect(sx - barW / 2, sy - 24, barW * pct, 5);
           if (ship.fuel !== null && ship.fuel !== undefined && ship.max_fuel) {
             const fuelW = 34;
@@ -1501,10 +1501,10 @@
             const fpct = Math.max(0, Math.min(1, ship.fuel / ship.max_fuel));
             ctx.fillStyle = 'rgba(0,0,0,0.6)';
             ctx.fillRect(sx - fuelW / 2, sy - 18, fuelW, 3.5);
-            ctx.fillStyle = fpct > 0.3 ? '#84cc16' : '#ef4444';
+            ctx.fillStyle = fpct > 0.3 ? '#c0c0c0' : '#f5f5f5';
             ctx.fillRect(sx - fuelW / 2, sy - 18, fuelW * fpct, 3.5);
           }
-          ctx.fillStyle = '#eaf0ff';
+          ctx.fillStyle = '#f2f2f2';
           ctx.font = 'bold 10.5px monospace';
           ctx.textAlign = 'center';
 
