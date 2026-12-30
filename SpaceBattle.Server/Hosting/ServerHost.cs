@@ -92,6 +92,7 @@ public static class ServerHost
     {
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        app.UseRouting();
         app.UseMiddleware<UnhandledExceptionMiddleware>();
         app.UseMiddleware<RequestStateMiddleware>();
         app.UseMiddleware<ParsingConcurrencyMiddleware>();
