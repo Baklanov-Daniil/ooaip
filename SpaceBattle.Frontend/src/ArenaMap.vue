@@ -1,13 +1,15 @@
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { TickPlayback } from './tickPlayback';
 
-const props = defineProps({ snapshot: Object });
+const props = defineProps({ snapshot: Object, targetFps: { type: Number, default: 60 } });
+const emit = defineEmits(['fps']);
 const canvas = ref(null);
 const palette = ['#55d8ed', '#ffbc65', '#c4a4ff', '#81e4a4'];
-const samples = [];
+const playback = new TickPlayback();
 let frame = 0, observer, context, width = 0, height = 0, scale = 1;
-let interval = 120, lastKey = '', game = '';
 let background, backgroundKey = '';
+let lastDraw = 0, measureStart = 0, drawnFrames = 0;
 const trails = new Map();
 const stars = Array.from({ length: 180 }, (_, i) => ({
   x: ((i * 73 + 19) % 997) / 997,
@@ -24,28 +26,9 @@ function angleBetween(a, b, t) {
   return a + delta * t;
 }
 watch(() => props.snapshot, state => {
-  if (!state) {
-    samples.length = 0;
-    trails.clear();
-    lastKey = '';
-    game = '';
-    return;
-  }
-  const key = `${state.game_id}:${state.tick}:${state.version}`;
-  if (key === lastKey) return;
-  const now = performance.now();
-  const previous = samples.at(-1);
-  if (game !== state.game_id || (previous && state.tick < previous.state.tick)) {
-    samples.length = 0;
-    trails.clear();
-  } else if (previous && state.tick !== previous.state.tick) {
-    const elapsed = (now - previous.time) / Math.max(1, state.tick - previous.state.tick);
-    interval = interval * .75 + Math.min(500, Math.max(50, elapsed)) * .25;
-  }
-  game = state.game_id;
-  lastKey = key;
-  samples.push({ time: now, state });
-  if (samples.length > 12) samples.shift();
+  const previous = playback.samples.at(-1)?.state;
+  if (!state || (previous && (previous.game_id !== state.game_id || state.tick < previous.tick))) trails.clear();
+  playback.push(state, performance.now());
 }, { immediate: true });
 
 function blendObjects(before, after, key, t, ships) {
@@ -57,23 +40,13 @@ function blendObjects(before, after, key, t, ships) {
   });
 }
 function sceneAt(now) {
-  if (!samples.length) return null;
-  const newest = samples.at(-1);
-  if (samples.length === 1) {
-    return { ...newest.state, ships: newest.state.ships.map(s => ({ ...s, heading: radians(s.angle) })) };
-  }
-  // Render one update behind the server so uneven response times have room to interpolate.
-  const time = now - Math.max(110, interval * 1.5);
-  let a = samples[0], b = newest;
-  for (let i = 1; i < samples.length; i++) {
-    if (samples[i].time >= time) { a = samples[i - 1]; b = samples[i]; break; }
-    a = samples[i];
-  }
-  const t = Math.max(0, Math.min(1, (time - a.time) / Math.max(1, b.time - a.time)));
+  const frame = playback.frame(now);
+  if (!frame) return null;
+  const { before, after, t, latest } = frame;
   return {
-    ...b.state,
-    ships: blendObjects(a.state.ships, b.state.ships, 'ship_id', t, true),
-    projectiles: blendObjects(a.state.projectiles, b.state.projectiles, 'id', t, false)
+    ...latest,
+    ships: blendObjects(before.ships, after.ships, 'ship_id', t, true),
+    projectiles: blendObjects(before.projectiles, after.projectiles, 'id', t, false)
   };
 }
 function resize() {
@@ -135,6 +108,33 @@ function drawShot(shot, tint) {
   polygon([[.42, 0], [.05, -.13], [-1.25, 0], [.05, .13]], glow);
   context.restore();
 }
+function drawHud(ship, tint) {
+  const hasFuel = ship.fuel != null && ship.max_fuel != null;
+  const w = 88, h = hasFuel ? 37 : 27;
+  const x = Math.max(2, Math.min(width - w - 2, width / 2 + ship.position[0] * scale - w / 2));
+  const y = Math.max(2, height / 2 - ship.position[1] * scale - scale * 1.1 - h - 4);
+  context.save();
+  context.fillStyle = '#091522df';
+  context.fillRect(x, y, w, h);
+  context.font = '11px system-ui';
+  context.textAlign = 'center';
+  context.fillStyle = tint;
+  context.fillText(ship.ship_id, x + w / 2, y + 11, w - 6);
+  function bar(offset, label, value, max, color) {
+    const ratio = Math.max(0, Math.min(1, value / Math.max(1, max)));
+    context.font = '9px system-ui';
+    context.textAlign = 'left';
+    context.fillStyle = '#dce8f4';
+    context.fillText(label, x + 3, y + offset + 7);
+    context.fillStyle = '#304154';
+    context.fillRect(x + 21, y + offset, w - 25, 6);
+    context.fillStyle = color;
+    context.fillRect(x + 21, y + offset, (w - 25) * ratio, 6);
+  }
+  bar(15, 'HP', ship.hp, ship.max_hp, '#55a4f5');
+  if (hasFuel) bar(25, 'F', ship.fuel, ship.max_fuel, '#35c88b');
+  context.restore();
+}
 function paintBackground(halfW, halfH) {
   const key = `${width}:${height}:${canvas.value.width}:${canvas.value.height}:${halfW}:${halfH}`;
   if (key === backgroundKey) return;
@@ -171,6 +171,18 @@ function paintBackground(halfW, halfH) {
 function render(now) {
   frame = requestAnimationFrame(render);
   if (!context || width <= 32 || height <= 32) return;
+  const period = props.targetFps > 0 ? 1000 / props.targetFps : 0;
+  if (period && lastDraw && now - lastDraw < period - .5) return;
+  lastDraw = period && lastDraw && now - lastDraw < period * 2
+    ? lastDraw + period
+    : now;
+  if (!measureStart) measureStart = now;
+  drawnFrames++;
+  if (now - measureStart >= 1000) {
+    emit('fps', Math.round(drawnFrames * 1000 / (now - measureStart)));
+    measureStart = now;
+    drawnFrames = 0;
+  }
   const state = sceneAt(now);
   const halfW = state?.arena?.half_width || 22;
   const halfH = state?.arena?.half_height || 14;
@@ -194,12 +206,12 @@ function render(now) {
     const tint = colorFor(ship.username);
     const trail = trails.get(ship.ship_id) || [];
     if (ship.is_alive && Math.hypot(...ship.velocity) > .1) {
-      trail.push([...ship.position]);
-      if (trail.length > 22) trail.shift();
+      if (!trail.length || now - trail.at(-1).time >= 35) trail.push({ position: [...ship.position], time: now });
+      while (trail.length && now - trail[0].time > 600) trail.shift();
       context.strokeStyle = tint + '55';
       context.lineWidth = .12;
       context.beginPath();
-      trail.forEach(([x, y], i) => i ? context.lineTo(x, -y) : context.moveTo(x, -y));
+      trail.forEach(({ position: [x, y] }, i) => i ? context.lineTo(x, -y) : context.moveTo(x, -y));
       context.stroke();
     } else trail.length = 0;
     trails.set(ship.ship_id, trail);
@@ -207,14 +219,16 @@ function render(now) {
     context.translate(ship.position[0], -ship.position[1]);
     drawShip(ship, tint, now);
     context.restore();
-    context.fillStyle = tint;
-    context.font = '.65px system-ui';
-    context.textAlign = 'center';
-    context.fillText(ship.ship_id, ship.position[0], -ship.position[1] - 1.2);
   }
   for (const id of trails.keys()) if (!active.has(id)) trails.delete(id);
   context.restore();
+  for (const ship of state?.ships || []) drawHud(ship, colorFor(ship.username));
 }
+watch(() => props.targetFps, () => {
+  lastDraw = 0;
+  measureStart = 0;
+  drawnFrames = 0;
+});
 onMounted(() => {
   observer = new ResizeObserver(resize);
   observer.observe(canvas.value);

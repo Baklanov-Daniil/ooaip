@@ -22,8 +22,26 @@ const fleetSize = ref(1);
 const rules = ref('');
 const autoTick = ref(true);
 const aiRunning = ref(false);
+const aiDifficulty = ref('tactical');
+const pilotStatus = ref([]);
+const modeNames = { engage: 'Атака', flank: 'Обход', probe: 'Смена подхода', disengage: 'Отступление' };
 const formError = ref('');
 const showDiagnostics = ref(false);
+const fuelEnabled = ref(true);
+const fpsOptions = [30, 60, 90, 120, 0];
+function savedFps() {
+  try {
+    const stored = localStorage.getItem('spacebattle-render-fps');
+    return stored !== null && fpsOptions.includes(Number(stored)) ? Number(stored) : 60;
+  } catch { return 60; }
+}
+const targetFps = ref(savedFps());
+const actualFps = ref(0);
+function saveFps() {
+  try { localStorage.setItem('spacebattle-render-fps', String(targetFps.value)); } catch {}
+}
+const fuelDisabled = computed(() => !!snapshot.value?.ships?.length && snapshot.value.ships.every(s => s.max_fuel == null));
+function fuelRules() { return { enabled: true, initial: 30, burn_per_move: 2 }; }
 const players = computed(() => [...new Set((snapshot.value?.ships || []).map(s => s.username))]);
 const ships = computed(() => (snapshot.value?.ships || []).filter(s => s.username === user.value));
 let timer, healthTimer, polling = false, aiTimer, aiGeneration = 0, disposed = false;
@@ -95,9 +113,21 @@ async function createGame() {
   };
   if (newId.value.trim()) body.game_id = newId.value.trim();
   if (rules.value.trim()) body.rules = rules.value;
+  else if (fuelEnabled.value) body.rules = JSON.stringify({ fuel: fuelRules() });
   const result = await action('/games', body, 'Создание игры');
   if (result?.game_id) {
     stopAi(); gameId.value = result.game_id; snapshot.value = null; showCreate.value = false; await poll();
+  }
+}
+async function createFuelGame() {
+  const result = await action('/games', {
+    participants: players.value,
+    fleet_size: Math.max(1, (snapshot.value?.ships || []).filter(s => s.username === players.value[0]).length),
+    auto_tick: true, arena_spawn: true,
+    rules: JSON.stringify({ fuel: fuelRules() })
+  }, 'Создание матча с топливом');
+  if (result?.game_id) {
+    stopAi(); gameId.value = result.game_id; snapshot.value = null; await poll();
   }
 }
 async function loadRules(event) {
@@ -140,21 +170,34 @@ async function aiStep(generation) {
   const now = performance.now();
   for (const [index, ship] of (state?.ships || []).entries()) {
     if (!ship.is_alive) continue;
-    if (!pilots.has(ship.ship_id)) pilots.set(ship.ship_id, createPilot(index));
+    if (!pilots.has(ship.ship_id)) pilots.set(ship.ship_id,
+      createPilot(index, aiDifficulty.value, ship.username + ':' + ship.ship_id));
     const pilot = pilots.get(ship.ship_id);
     const actions = planFlight(ship, state, pilot, now);
-    for (const [type, args] of actions) {
+    for (const [type, args, priority] of actions) {
       const key = ship.ship_id + ':' + type;
+      if (!lastAction.has(key)) lastAction.set(key, now);
       const list = candidates.get(ship.username) || [];
-      list.push({ ship, pilot, type, args, key, time: lastAction.get(key) ?? -Infinity });
+      // Urgent evasive moves take precedence. Waiting increases priority so
+      // routine movement and rotation still receive a share of the command budget.
+      const score = priority + Math.min(85, (now - lastAction.get(key)) / 65);
+      list.push({ ship, pilot, type, args, key, score });
       candidates.set(ship.username, list);
     }
   }
+  const statuses = [...pilots].map(([id, pilot]) => {
+    const model = pilot.memory.get(pilot.target);
+    return {
+      id, target: pilot.target, mode: modeNames[pilot.mode] || 'Наблюдение',
+      samples: model?.samples || 0, hits: model?.hits || 0, misses: model?.misses || 0
+    };
+  });
+  if (JSON.stringify(statuses) !== JSON.stringify(pilotStatus.value)) pilotStatus.value = statuses;
   // The server allows two commands per second per player. Share that budget
-  // across ships and actions, favoring the least recently served action.
+  // across ships and actions.
   await Promise.all([...candidates].map(async ([username, list]) => {
     if (now < (nextCommand.get(username) || 0) || generation !== aiGeneration) return;
-    const selected = list.reduce((best, item) => item.time < best.time ? item : best);
+    const selected = list.reduce((best, item) => item.score > best.score ? item : best);
     nextCommand.set(username, now + 550);
     lastAction.set(selected.key, now);
     recordFlightAction(selected.pilot, selected.type, now);
@@ -164,6 +207,7 @@ async function aiStep(generation) {
 }
 async function startAi() {
   stopAi();
+  pilotStatus.value = [];
   await reset();
   aiRunning.value = true;
   aiStepTimer();
@@ -205,13 +249,22 @@ onUnmounted(() => { disposed = true; clearInterval(timer); clearInterval(healthT
           <button type="button" @click="rulesTemplate">Шаблон правил</button>
           <p v-if="formError" class="bad">{{ formError }}</p>
           <label class="check"><input v-model="autoTick" type="checkbox"> Автотики</label>
+          <label class="check"><input v-model="fuelEnabled" type="checkbox" :disabled="!!rules.trim()"> Топливо (при стандартных правилах)</label>
           <button class="primary">Создать</button>
         </form>
       </section>
       <div class="dashboard">
         <section class="surface map-panel">
           <div class="section-head"><div><p class="eyebrow">Наблюдение</p><h2>Поле боя</h2></div><span class="tag">{{ snapshot?.status === 'finished' ? 'Завершён' : 'Матч' }}</span></div>
-          <ArenaMap :snapshot="snapshot" />
+          <ArenaMap :snapshot="snapshot" :target-fps="targetFps" @fps="actualFps = $event" />
+          <div class="render-settings">
+            <label>Частота кадров
+              <select v-model.number="targetFps" @change="saveFps">
+                <option v-for="fps in fpsOptions" :key="fps" :value="fps">{{ fps ? fps + ' FPS' : 'Без ограничения' }}</option>
+              </select>
+            </label>
+            <small>Сейчас {{ actualFps }} FPS</small>
+          </div>
           <div class="map-footer">
             <label>Матч<input v-model.lazy="gameId" @change="snapshot = null; poll()"></label>
             <div class="stat"><small>Тик</small><strong>{{ snapshot?.tick ?? '—' }}</strong></div>
@@ -225,18 +278,36 @@ onUnmounted(() => { disposed = true; clearInterval(timer); clearInterval(healthT
               <div class="health-track"><span :style="{ width: (100 * s.hp / Math.max(1, s.max_hp)) + '%' }"></span></div>
               <template v-if="s.fuel != null && s.max_fuel != null">
                 <small>Топливо {{ s.fuel }} / {{ s.max_fuel }}</small>
-                <div class="health-track fuel-track"><span :style="{ width: (100 * s.fuel / Math.max(1, s.max_fuel)) + '%' }"></span></div>
+                <div class="health-track fuel-track" role="progressbar" aria-label="Топливо" :aria-valuenow="s.fuel" :aria-valuemax="s.max_fuel" aria-valuemin="0"><span :style="{ width: (100 * s.fuel / Math.max(1, s.max_fuel)) + '%' }"></span></div>
               </template>
-              <small v-else>Топливо не используется</small>
+              <template v-else>
+                <small>Топливо не используется</small>
+                <div class="health-track fuel-track fuel-disabled"></div>
+              </template>
             </div>
           </div>
+          <button v-if="fuelDisabled" class="fuel-action" @click="createFuelGame">Создать матч с топливом</button>
           <p v-if="snapshot?.status === 'finished'" class="notice">{{ snapshot.winner ? 'Победитель: ' + snapshot.winner : 'Ничья' }}</p>
         </section>
         <aside class="side-stack">
           <section class="surface">
             <p class="eyebrow">Автоматизация</p><h2>Дуэль ИИ</h2>
             <p class="subtitle">Два агента управляют кораблями в текущем матче.</p>
+            <label class="difficulty-select">Сложность
+              <select v-model="aiDifficulty" :disabled="aiRunning">
+                <option value="standard">Обычная</option>
+                <option value="tactical">Тактическая</option>
+                <option value="expert">Экспертная</option>
+              </select>
+            </label>
             <div class="actions"><button class="primary" :disabled="aiRunning" @click="startAi">Запустить дуэль</button><button :disabled="!aiRunning" @click="stopAi">Стоп</button></div>
+            <div v-if="pilotStatus.length" class="pilot-status-list">
+              <article v-for="pilot in pilotStatus" :key="pilot.id" class="pilot-status">
+                <strong>{{ pilot.id }} · {{ pilot.mode }}</strong>
+                <small>Цель: {{ pilot.target || '—' }} · Наблюдений: {{ pilot.samples }}</small>
+                <small>Оценка попаданий {{ pilot.hits }} / {{ pilot.hits + pilot.misses }}</small>
+              </article>
+            </div>
           </section>
           <section class="surface">
             <p class="eyebrow">Ручной режим</p><h2>Управление</h2>

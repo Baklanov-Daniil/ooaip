@@ -57,6 +57,7 @@ public sealed record GameStateSnapshot(
 {
     [JsonPropertyName("game_key")] public string GameKey { get; init; } = "";
     [JsonPropertyName("user_keys")] public IReadOnlyDictionary<string, string>? UserKeys { get; init; }
+    [JsonPropertyName("tick_interval_ms")] public int TickIntervalMs { get; init; } = 120;
 }
 public sealed record CreateGameRequest(
 

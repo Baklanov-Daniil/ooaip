@@ -829,6 +829,7 @@ public sealed class GameSession
             _events.ToArray())
         {
             GameKey = GameKey.Text,
-            UserKeys = _userKeys
+            UserKeys = _userKeys,
+            TickIntervalMs = Math.Max(10, _rules.TickIntervalMilliseconds)
         };
 }
