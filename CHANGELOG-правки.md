@@ -612,3 +612,78 @@ GET `/admin/log` — хвост серверного журнала. В адми
 запроса до переназначения) — «0 мс» появлялось, когда времена совпадали в пределах одного
 тик-интервала часов, и фронт печатал целые миллисекунды. Длительность в «Журнале миграций»
 теперь печатается с точностью 0.1 мс, а истинный нулевой случай — как «< 0.1 мс».
+
+## 12) Рефакторинг сервера: SOLID, паттерны и структура (29.12.2026)
+
+Проверка структуры и кода по мотивам каталога паттернов refactoring.guru. Поведение
+HTTP API и все 452 теста сохранены без изменений.
+
+**SRP / ISP.** `GameApiService` (23 зависимости в конструкторе, 390 строк) разделён на
+четыре прикладные службы: `GameQueryService` (чтение состояния и лог игры),
+`GameCommandService` (создание партии, системные команды, миграция),
+`WorkerAdminService` (остановка/запуск воркеров и административные снимки) и
+`ServerLifecycleService` (health/readiness, страницы, дамп, восстановление, shutdown).
+Контроллеры зависят только от нужной службы. Общий результат операции вынесен в
+`Contracts/ApiOperationResult.cs`, протокол админки — в `Hosting/AdminProtocol.cs`.
+
+**SRP / DIP.** `GameSession` разделён на частичные файлы по зонам ответственности:
+`GameSession.cs` (состояние и миграция), `.Simulation.cs` (фазы тика), `.Collisions.cs`
+(столкновения), `.Persistence.cs` (дамп/восстановление). `GamePersistence` больше не
+зависит от конкретного `InMemoryGameRegistry`: в `IGameRegistry` добавлены `CreatedAt`
+и `Sessions`, а конструктор принимает интерфейс.
+
+**SRP / OCP.** `GamePersistence.cs` разделён на `GamePersistence` (оркестрация),
+`GameDumpReader` (валидация дампа) и `RestoreModels` (типы результата). Валидатор
+опций `ServerOptionsValidator` переписан декларативно: список правил + вспомогательные
+`Positive`/`Range`/`FiniteAtLeast` вместо 30 вложенных `if`. Парсер правил
+`GameRulesParser` переведён на таблицу секций и общий `TryReadSection<T>`.
+
+**Уменьшение ветвлений.** `StepTick` разбит на фазы `ProcessPendingFires`,
+`ProcessPendingRotations`, `ProcessMovement`, `ProcessProjectiles`, `EvaluateVictory`;
+движение и топливо вынесены в `MoveShip`/`NotifyOutOfFuel`, отскок от границ — в
+`BounceAxis`. В `GameDumpReader` проверки кораблей, снарядов и правил собраны в массивы
+сообщений и `FirstOrDefault`, а не в лестницу `if`. `WorkerAdminService` разрешает
+`game_action` через явные guard-ы, а административный снимок
+строится методами `BuildPartitions`/`BuildGames`/`BuildQueueRows`. `HashRoutingTable`
+ищет первую работающую партицию LINQ-ом. В `ServerOptionsValidator` и `GameRulesParser`
+ветвления заменены декларативными правилами и кортежами.
+
+**Структура и нейминг.** Исправлено имя файла `IUobect.cs` -> `IUObject.cs` (интерфейс
+`IUObject`). В `README.md` добавлена таблица слоёв сервера и описание прикладных служб.
+Комментариев в `.cs`-файлах нет (проверено: 0).
+
+**Метрики.** В `SpaceBattle.Server` количество `if` уменьшено с 396 до 306; суммарно
+в `SpaceBattle.Server` и `SpaceBattle.Lib` — с 415 до 325. Сохранены все сценарии,
+сообщения об ошибках и 452 теста.
+
+## 13) Зачистка условных ветвлений по методике `ifs.md` (29.12.2026)
+
+Изучено руководство по системному сокращению условных ветвлений и применены его
+механизмы к серверу. Поведение API и все 452 теста сохранены.
+
+**Запрещённые конструкции удалены из production-кода:** `switch` (включая switch-
+выражения), `else if` и реальные тернарные операторы `?:`. Все развилки записаны
+явными `if` с ранним возвратом — это осознанный выбор: switch и `?:` скрывают
+ветвление, но не уменьшают сложность, а по методике считаются хуже читаемого `if`.
+
+**Централизованные адаптеры границ.** Повторяющиеся проверки вынесены в компактные
+помощники с ровно одним `if`:
+
+- `GameDumpReader.When(condition, message)` — таблицы сообщений валидации вместо
+  лестниц `if`;
+- `GameRulesParser.Result<T>(ok, value, error)` и `When(...)` — единый результат
+  чтения секции rules;
+- `ServerOptionsValidator` — декларативные `Positive`/`Range`/`FiniteAtLeast`;
+- `GameJournal.TextOr` — суффиксы журнала без повторных проверок null/пустой строки;
+- `HashRoutingTable.Flag` — преобразование bool в 0/1.
+
+**Полиморфные и явные результаты.** `WorkerAdminService.ResolveGameAction` заменён
+на явные guard-ы, `BuildPartitions`/`BuildGames`/`BuildQueueRows` строят
+административный снимок без тернарников. `CommandEndpointMiddleware` и
+`PartitionedCommandQueue` разворачивают исходы постановки в явные ветви возврата.
+`EntityKey.HexValue` и `GameSession.SpawnPoint` переведены с switch на if.
+
+**Метрики.** В `SpaceBattle.Server` и `SpaceBattle.Lib`: `switch` — 0, `else if` — 0,
+реальных `?:` — 0. Число явных `if` выросло с 306 до 416, потому что все прежние
+switch/тернарники развёрнуты в guard-ы; это соответствует правилу «лучше явный `if`,
+чем скрытый switch». Все 452 теста проходят, предупреждений сборки нет.

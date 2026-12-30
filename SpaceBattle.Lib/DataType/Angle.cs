@@ -24,7 +24,9 @@ public class Angle
     }
     private static int GCD(int a, int b)
     {
-        return b == 0 ? a : GCD(b, a % b);
+        if (b == 0)
+            return a;
+        return GCD(b, a % b);
     }
     public static Angle operator +(Angle a1, Angle a2)
     {

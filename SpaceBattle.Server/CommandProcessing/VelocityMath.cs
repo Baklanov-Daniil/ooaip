@@ -41,6 +41,8 @@ public static class VelocityMath
         if (velocity[0] == 0 && velocity[1] == 0)
             return 0;
         var degrees = Math.Atan2(velocity[1], velocity[0]) * 180.0 / Math.PI;
-        return degrees < 0 ? degrees + 360 : degrees;
+        if (degrees < 0)
+            return degrees + 360;
+        return degrees;
     }
 }

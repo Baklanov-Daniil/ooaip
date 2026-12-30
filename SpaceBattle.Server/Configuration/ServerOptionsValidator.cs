@@ -5,128 +5,104 @@ namespace SpaceBattle.Server.Configuration;
 
 public sealed class ServerOptionsValidator : IValidateOptions<ServerOptions>
 {
+    private static readonly Func<ServerOptions, IEnumerable<string>>[] Rules =
+    [
+        options => Required(options.Http, "Server:Http", http =>
+            Range(http.Port, "Server:Http:Port", 1, 65535)
+                .Concat(Positive(http.MaxBodyBytes, "Server:Http:MaxBodyBytes"))
+                .Concat(Positive(http.ReadTimeoutMilliseconds, "Server:Http:ReadTimeoutMilliseconds"))
+                .Concat(Positive(http.MaxConcurrentParsing, "Server:Http:MaxConcurrentParsing"))),
+        options => Required(options.Workers, "Server:Workers", workers =>
+            Positive(workers.WorkerCount, "Server:Workers:WorkerCount")
+                .Concat(Positive(workers.ShutdownDrainTimeoutMilliseconds, "Server:Workers:ShutdownDrainTimeoutMilliseconds"))),
+        options => Required(options.Queue, "Server:Queue", queue =>
+            Positive(queue.CapacityPerWorker, "Server:Queue:CapacityPerWorker")
+                .Concat(Supported(queue.FullPolicy, "Server:Queue:FullPolicy"))
+                .Concat(Positive(queue.EnqueueTimeoutMilliseconds, "Server:Queue:EnqueueTimeoutMilliseconds"))),
+        options => Required(options.RateLimit, "Server:RateLimit", rate =>
+            FinitePositive(rate.RefillPerSecond, "Server:RateLimit:RefillPerSecond")
+                .Concat(FiniteAtLeast(rate.BurstCapacity, "Server:RateLimit:BurstCapacity", 1.0, "finite and at least 1.0"))
+                .Concat(Positive(rate.MaxEntries, "Server:RateLimit:MaxEntries"))
+                .Concat(Positive(rate.EntryTtlSeconds, "Server:RateLimit:EntryTtlSeconds"))),
+        options => Required(options.Routing, "Server:Routing", routing =>
+            Equal(routing.Algorithm, "Server:Routing:Algorithm", "Hash")),
+        options => Required(options.StatusStore, "Server:StatusStore", store =>
+            Positive(store.MaxEntries, "Server:StatusStore:MaxEntries")),
+        options => Required(options.Simulation, "Server:Simulation", simulation =>
+            Positive(simulation.TickIntervalMilliseconds, "Server:Simulation:TickIntervalMilliseconds")
+                .Concat(Positive(simulation.ArenaHalfWidth, "Server:Simulation:ArenaHalfWidth"))
+                .Concat(Positive(simulation.ArenaHalfHeight, "Server:Simulation:ArenaHalfHeight"))
+                .Concat(Positive(simulation.InitialShipHp, "Server:Simulation:InitialShipHp"))
+                .Concat(Positive(simulation.ProjectileDamage, "Server:Simulation:ProjectileDamage"))
+                .Concat(Positive(simulation.ProjectileSpeed, "Server:Simulation:ProjectileSpeed"))
+                .Concat(Positive(simulation.ProjectileTtlTicks, "Server:Simulation:ProjectileTtlTicks"))
+                .Concat(NonNegative(simulation.FireCooldownTicks, "Server:Simulation:FireCooldownTicks")))
+    ];
+
     public ValidateOptionsResult Validate(string? name, ServerOptions options)
     {
-        var failures = new List<string>();
+        var failures = Rules.SelectMany(rule => rule(options)).ToArray();
+        if (failures.Length == 0)
+            return ValidateOptionsResult.Success;
+        return ValidateOptionsResult.Fail(failures);
+    }
 
-        if (options.Http is null)
-        {
-            failures.Add("Server:Http section is required.");
-        }
-        else
-        {
-            if (options.Http.Port is < 1 or > 65535)
-                failures.Add($"Server:Http:Port must be between 1 and 65535, got {options.Http.Port}.");
+    private static IEnumerable<string> Required<T>(
+        T? section,
+        string name,
+        Func<T, IEnumerable<string>> validate) where T : class
+    {
+        if (section is null)
+            return [$"{name} section is required."];
+        return validate(section);
+    }
 
-            if (options.Http.MaxBodyBytes <= 0)
-                failures.Add($"Server:Http:MaxBodyBytes must be positive, got {options.Http.MaxBodyBytes}.");
+    private static IEnumerable<string> Positive(int value, string name)
+    {
+        if (value > 0)
+            return [];
+        return [$"{name} must be positive, got {value}."];
+    }
 
-            if (options.Http.ReadTimeoutMilliseconds <= 0)
-                failures.Add($"Server:Http:ReadTimeoutMilliseconds must be positive, got {options.Http.ReadTimeoutMilliseconds}.");
+    private static IEnumerable<string> NonNegative(int value, string name)
+    {
+        if (value >= 0)
+            return [];
+        return [$"{name} cannot be negative, got {value}."];
+    }
 
-            if (options.Http.MaxConcurrentParsing <= 0)
-                failures.Add($"Server:Http:MaxConcurrentParsing must be positive, got {options.Http.MaxConcurrentParsing}.");
-        }
+    private static IEnumerable<string> Range(int value, string name, int min, int max)
+    {
+        if (value >= min && value <= max)
+            return [];
+        return [$"{name} must be between {min} and {max}, got {value}."];
+    }
 
-        if (options.Workers is null)
-        {
-            failures.Add("Server:Workers section is required.");
-        }
-        else
-        {
-            if (options.Workers.WorkerCount <= 0)
-                failures.Add($"Server:Workers:WorkerCount must be positive, got {options.Workers.WorkerCount}.");
+    private static IEnumerable<string> FiniteAtLeast(double value, string name, double min, string expectation)
+    {
+        if (double.IsFinite(value) && value >= min)
+            return [];
+        return [$"{name} must be {expectation}, got {value}."];
+    }
 
-            if (options.Workers.ShutdownDrainTimeoutMilliseconds <= 0)
-                failures.Add($"Server:Workers:ShutdownDrainTimeoutMilliseconds must be positive, got {options.Workers.ShutdownDrainTimeoutMilliseconds}.");
-        }
+    private static IEnumerable<string> FinitePositive(double value, string name)
+    {
+        if (double.IsFinite(value) && value > 0)
+            return [];
+        return [$"{name} must be a finite positive number, got {value}."];
+    }
 
-        if (options.Queue is null)
-        {
-            failures.Add("Server:Queue section is required.");
-        }
-        else
-        {
-            if (options.Queue.CapacityPerWorker <= 0)
-                failures.Add($"Server:Queue:CapacityPerWorker must be positive, got {options.Queue.CapacityPerWorker}.");
+    private static IEnumerable<string> Supported<TEnum>(TEnum value, string name) where TEnum : struct, Enum
+    {
+        if (Enum.IsDefined(value))
+            return [];
+        return [$"{name} value '{value}' is not supported."];
+    }
 
-            if (!Enum.IsDefined(options.Queue.FullPolicy))
-                failures.Add($"Server:Queue:FullPolicy value '{options.Queue.FullPolicy}' is not supported.");
-
-            if (options.Queue.EnqueueTimeoutMilliseconds <= 0)
-                failures.Add($"Server:Queue:EnqueueTimeoutMilliseconds must be positive, got {options.Queue.EnqueueTimeoutMilliseconds}.");
-        }
-
-        if (options.RateLimit is null)
-        {
-            failures.Add("Server:RateLimit section is required.");
-        }
-        else
-        {
-            if (!double.IsFinite(options.RateLimit.RefillPerSecond) || options.RateLimit.RefillPerSecond <= 0)
-                failures.Add($"Server:RateLimit:RefillPerSecond must be a finite positive number, got {options.RateLimit.RefillPerSecond}.");
-
-            if (!double.IsFinite(options.RateLimit.BurstCapacity) || options.RateLimit.BurstCapacity < 1.0)
-                failures.Add($"Server:RateLimit:BurstCapacity must be finite and at least 1.0, got {options.RateLimit.BurstCapacity}.");
-
-            if (options.RateLimit.MaxEntries <= 0)
-                failures.Add($"Server:RateLimit:MaxEntries must be positive, got {options.RateLimit.MaxEntries}.");
-
-            if (options.RateLimit.EntryTtlSeconds <= 0)
-                failures.Add($"Server:RateLimit:EntryTtlSeconds must be positive, got {options.RateLimit.EntryTtlSeconds}.");
-        }
-
-        if (options.Routing is null)
-        {
-            failures.Add("Server:Routing section is required.");
-        }
-        else if (!string.Equals(options.Routing.Algorithm, "Hash", StringComparison.OrdinalIgnoreCase))
-        {
-            failures.Add($"Server:Routing:Algorithm '{options.Routing.Algorithm}' is not supported. Supported values: Hash.");
-        }
-
-        if (options.StatusStore is null)
-        {
-            failures.Add("Server:StatusStore section is required.");
-        }
-        else if (options.StatusStore.MaxEntries <= 0)
-        {
-            failures.Add($"Server:StatusStore:MaxEntries must be positive, got {options.StatusStore.MaxEntries}.");
-        }
-
-        if (options.Simulation is null)
-        {
-            failures.Add("Server:Simulation section is required.");
-        }
-        else
-        {
-            if (options.Simulation.TickIntervalMilliseconds <= 0)
-                failures.Add($"Server:Simulation:TickIntervalMilliseconds must be positive, got {options.Simulation.TickIntervalMilliseconds}.");
-
-            if (options.Simulation.ArenaHalfWidth <= 0)
-                failures.Add($"Server:Simulation:ArenaHalfWidth must be positive, got {options.Simulation.ArenaHalfWidth}.");
-
-            if (options.Simulation.ArenaHalfHeight <= 0)
-                failures.Add($"Server:Simulation:ArenaHalfHeight must be positive, got {options.Simulation.ArenaHalfHeight}.");
-
-            if (options.Simulation.InitialShipHp <= 0)
-                failures.Add($"Server:Simulation:InitialShipHp must be positive, got {options.Simulation.InitialShipHp}.");
-
-            if (options.Simulation.ProjectileDamage <= 0)
-                failures.Add($"Server:Simulation:ProjectileDamage must be positive, got {options.Simulation.ProjectileDamage}.");
-
-            if (options.Simulation.ProjectileSpeed <= 0)
-                failures.Add($"Server:Simulation:ProjectileSpeed must be positive, got {options.Simulation.ProjectileSpeed}.");
-
-            if (options.Simulation.ProjectileTtlTicks <= 0)
-                failures.Add($"Server:Simulation:ProjectileTtlTicks must be positive, got {options.Simulation.ProjectileTtlTicks}.");
-
-            if (options.Simulation.FireCooldownTicks < 0)
-                failures.Add($"Server:Simulation:FireCooldownTicks cannot be negative, got {options.Simulation.FireCooldownTicks}.");
-        }
-
-        return failures.Count == 0
-            ? ValidateOptionsResult.Success
-            : ValidateOptionsResult.Fail(failures);
+    private static IEnumerable<string> Equal(string? value, string name, string expected)
+    {
+        if (string.Equals(value, expected, StringComparison.OrdinalIgnoreCase))
+            return [];
+        return [$"{name} '{value}' is not supported. Supported values: {expected}."];
     }
 }

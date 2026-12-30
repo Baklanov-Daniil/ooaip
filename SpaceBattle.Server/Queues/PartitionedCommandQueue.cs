@@ -123,15 +123,9 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
             return PartitionStopOutcome.AlreadyStopped;
         _restartSignals[partition] = NewSignal();
         _partitions[partition].Writer.TryComplete();
-        if (!force)
-            return PartitionStopOutcome.Stopped;
-        var left = new List<QueuedCommand>();
-        while (_readers[partition].TryRead(out var command))
-        {
-
-            left.Add(command);
-        }
-        abandoned = left;
+        abandoned = [];
+        if (force)
+            abandoned = DrainPartition(partition);
         return PartitionStopOutcome.Stopped;
     }
     public bool TryStartPartition(int partition)
@@ -162,15 +156,15 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         if (outcome == EnqueueAttempt.StaleChannel)
             outcome = await TryEnqueueAsync(command, cancellationToken).ConfigureAwait(false);
 
-        return outcome switch
-        {
-            EnqueueAttempt.Enqueued => QueueEnqueueOutcome.Enqueued,
-            EnqueueAttempt.PartitionStopped => QueueEnqueueOutcome.PartitionStopped,
-            EnqueueAttempt.ShuttingDown => QueueEnqueueOutcome.ShuttingDown,
-            EnqueueAttempt.ClientCancelled => QueueEnqueueOutcome.ClientCancelled,
-
-            _ => QueueEnqueueOutcome.QueueFull
-        };
+        if (outcome == EnqueueAttempt.Enqueued)
+            return QueueEnqueueOutcome.Enqueued;
+        if (outcome == EnqueueAttempt.PartitionStopped)
+            return QueueEnqueueOutcome.PartitionStopped;
+        if (outcome == EnqueueAttempt.ShuttingDown)
+            return QueueEnqueueOutcome.ShuttingDown;
+        if (outcome == EnqueueAttempt.ClientCancelled)
+            return QueueEnqueueOutcome.ClientCancelled;
+        return QueueEnqueueOutcome.QueueFull;
 
     }
     private enum EnqueueAttempt
@@ -208,40 +202,56 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         {
 
             Interlocked.Increment(ref _rejectedTotals[partition]);
-            return IsAccepting ? EnqueueAttempt.QueueFull : EnqueueAttempt.ShuttingDown;
+            if (IsAccepting)
+            return EnqueueAttempt.QueueFull;
+        return EnqueueAttempt.ShuttingDown;
         }
+        return await EnqueueWithWaitAsync(command, writer, partition, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<EnqueueAttempt> EnqueueWithWaitAsync(
+        QueuedCommand command,
+        ChannelWriter<QueuedCommand> writer,
+        int partition,
+        CancellationToken cancellationToken)
+    {
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         waitCts.CancelAfter(_enqueueTimeout);
         try
         {
-
             await writer.WriteAsync(command, waitCts.Token).ConfigureAwait(false);
             TrackEnqueued(partition, command.Envelope.GameId);
             return EnqueueAttempt.Enqueued;
-
         }
         catch (ChannelClosedException)
         {
-            if (IsPartitionStopped(partition))
-                return EnqueueAttempt.PartitionStopped;
-
-            return !IsAccepting ? EnqueueAttempt.ShuttingDown : EnqueueAttempt.StaleChannel;
+            return ClassifyClosedChannel(partition);
         }
-
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return EnqueueAttempt.ClientCancelled;
         }
         catch (OperationCanceledException)
-
         {
-            if (!IsAccepting)
-                return EnqueueAttempt.ShuttingDown;
-
-            Interlocked.Increment(ref _rejectedTotals[partition]);
-            return EnqueueAttempt.QueueFull;
+            return ClassifyTimeout(partition);
         }
+    }
 
+    private EnqueueAttempt ClassifyClosedChannel(int partition)
+    {
+        if (IsPartitionStopped(partition))
+            return EnqueueAttempt.PartitionStopped;
+        if (!IsAccepting)
+            return EnqueueAttempt.ShuttingDown;
+        return EnqueueAttempt.StaleChannel;
+    }
+
+    private EnqueueAttempt ClassifyTimeout(int partition)
+    {
+        if (!IsAccepting)
+            return EnqueueAttempt.ShuttingDown;
+        Interlocked.Increment(ref _rejectedTotals[partition]);
+        return EnqueueAttempt.QueueFull;
     }
     public void Complete()
 
@@ -268,6 +278,14 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         }
         return remaining;
     }
+    private List<QueuedCommand> DrainPartition(int partition)
+    {
+        var left = new List<QueuedCommand>();
+        while (_readers[partition].TryRead(out var command))
+            left.Add(command);
+        return left;
+    }
+
     private Channel<QueuedCommand> CreatePartitionChannel(int capacity) =>
         Channel.CreateBounded<QueuedCommand>(new BoundedChannelOptions(capacity)
         {
@@ -290,14 +308,11 @@ public sealed class PartitionedCommandQueue : ICommandEnqueuer, ICommandQueueCon
         public override bool TryRead(out QueuedCommand item)
         {
             owner.TrackDequeued(partition);
-
             var taken = inner.TryRead(out var command);
             item = command!;
-
             if (!taken)
                 owner.TrackTakeAbandoned(partition);
-            else if (command is not null)
-
+            if (taken && command is not null)
                 owner.TrackGameDequeued(command.Envelope.GameId);
             return taken;
         }

@@ -71,7 +71,9 @@ public static class GameRulesAdapter
                 if (fuelEnabled)
                 {
 
-                    int? fuelFromSection = fuelRules is { } fr && fr.Initial > 0 ? fr.Initial : null;
+                    int? fuelFromSection = null;
+        if (fuelRules is { } fr && fr.Initial > 0)
+            fuelFromSection = fr.Initial;
                     initialFuel = overrides?.Fuel ?? fuelFromSection ?? 0;
                 }
                 if (overrides is { SpawnX: int spawnX, SpawnY: int spawnY } &&

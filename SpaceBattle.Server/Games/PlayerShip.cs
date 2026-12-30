@@ -38,6 +38,7 @@ public sealed class PlayerShip : IMoving, IRotating
     public Angle PendingRotation { get; private set; } = new(0, 8);
     public bool HasPendingRotation { get; private set; }
     public bool IsAlive => Hp > 0;
+    public bool IsStationary => Velocity[0] == 0 && Velocity[1] == 0;
     public void ApplyRules(EffectiveShipRules rules)
     {
         ArgumentNullException.ThrowIfNull(rules);
@@ -116,9 +117,29 @@ public sealed class PlayerShip : IMoving, IRotating
             IsActive,
             gameVersion,
             ShipId,
-            FuelEnabled ? Fuel : null,
+            FuelOrNot(),
+            MaxFuelOrNot());
+    private int? FuelOrNot()
+    {
+        if (FuelEnabled)
+            return Fuel;
+        return null;
+    }
 
-            FuelEnabled ? MaxFuel : null);
+    private int? MaxFuelOrNot()
+    {
+        if (FuelEnabled)
+            return MaxFuel;
+        return null;
+    }
+
+    private double? VelocityAngleDegreesOrNot()
+    {
+        if (Velocity[0] == 0 && Velocity[1] == 0)
+            return null;
+        return (Math.Atan2(Velocity[1], Velocity[0]) * 180.0 / Math.PI + 360.0) % 360.0;
+    }
+
     public ArenaShipSnapshot ToArenaSnapshot() =>
         new(
             Username,
@@ -132,13 +153,11 @@ public sealed class PlayerShip : IMoving, IRotating
             MaxHp,
             IsAlive,
             Score,
-            FuelEnabled ? Fuel : null,
-            FuelEnabled ? MaxFuel : null)
+            FuelOrNot(),
+            MaxFuelOrNot())
         {
             Speed = Math.Sqrt((double)Velocity[0] * Velocity[0] + (double)Velocity[1] * Velocity[1]),
-            VelocityAngleDegrees = Velocity[0] == 0 && Velocity[1] == 0
-                ? null
-                : (Math.Atan2(Velocity[1], Velocity[0]) * 180.0 / Math.PI + 360.0) % 360.0,
+            VelocityAngleDegrees = VelocityAngleDegreesOrNot(),
             AngleNumerator = CurrentAngle.Numerator,
             AngleDenominator = CurrentAngle.Denominator
 

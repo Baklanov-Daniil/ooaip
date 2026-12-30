@@ -21,7 +21,12 @@ public sealed record AdminPartitionState(
     public bool IsStopped => WorkerState == StoppedState;
     public const string RunningState = "running";
     public const string StoppedState = "stopped";
-    public static string StateOf(bool stopped) => stopped ? StoppedState : RunningState;
+    public static string StateOf(bool stopped)
+    {
+        if (stopped)
+            return StoppedState;
+        return RunningState;
+    }
 }
 public sealed record AdminQueueState(
 

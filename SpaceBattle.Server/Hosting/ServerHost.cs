@@ -86,7 +86,10 @@ public static class ServerHost
         services.AddHostedService<GameTickService>();
         services.AddSingleton<ServerMaintenanceState>();
         services.AddSingleton<GamePersistence>();
-        services.AddSingleton<GameApiService>();
+        services.AddSingleton<GameQueryService>();
+        services.AddSingleton<GameCommandService>();
+        services.AddSingleton<WorkerAdminService>();
+        services.AddSingleton<ServerLifecycleService>();
     }
     private static void ConfigurePipeline(WebApplication app)
     {

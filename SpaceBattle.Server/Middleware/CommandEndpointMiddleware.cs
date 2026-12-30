@@ -68,14 +68,14 @@ public sealed class CommandEndpointMiddleware(
             CanonicalGameId: gameId);
         statusWriter.RegisterQueued(queuedCommand);
         var outcome = await enqueuer.EnqueueAsync(queuedCommand, context.RequestAborted);
-        switch (outcome)
-
+        if (outcome == QueueEnqueueOutcome.Enqueued)
         {
-            case QueueEnqueueOutcome.Enqueued:
-                var target = envelope.Command.Args.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    envelope.Command.Args.TryGetProperty("ship_id", out var shipId)
-                        ? shipId.ToString()
-                        : envelope.Username;
+                var target = envelope.Username;
+                if (envelope.Command.Args.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    envelope.Command.Args.TryGetProperty("ship_id", out var shipId))
+                {
+                    target = shipId.ToString();
+                }
                 journal?.Record(gameId, new GameLogEntry(
                     queuedCommand.EnqueuedAt,
                     envelope.Username,
@@ -121,7 +121,9 @@ public sealed class CommandEndpointMiddleware(
                         envelope.GameId);
                 }
                 return;
-            case QueueEnqueueOutcome.QueueFull:
+        }
+        if (outcome == QueueEnqueueOutcome.QueueFull)
+        {
                 await RejectAsync(
 
                     context,
@@ -135,7 +137,9 @@ public sealed class CommandEndpointMiddleware(
                     partition);
 
                 return;
-            case QueueEnqueueOutcome.ShuttingDown:
+        }
+        if (outcome == QueueEnqueueOutcome.ShuttingDown)
+        {
                 await RejectAsync(
                     context,
                     commandId,
@@ -145,7 +149,9 @@ public sealed class CommandEndpointMiddleware(
                     commandId,
                     envelope.GameId);
                 return;
-            case QueueEnqueueOutcome.PartitionStopped:
+        }
+        if (outcome == QueueEnqueueOutcome.PartitionStopped)
+        {
                 await RejectAsync(
                     context,
                     commandId,
@@ -157,7 +163,9 @@ public sealed class CommandEndpointMiddleware(
                     envelope.Command.Type,
                     partition);
                 return;
-            case QueueEnqueueOutcome.ClientCancelled:
+        }
+        if (outcome == QueueEnqueueOutcome.ClientCancelled)
+        {
                 statusWriter.Remove(commandId);
                 logger.LogInformation(
                     "Dropped command {CommandId} (game={GameId}) before enqueue due to client cancellation",

@@ -4,7 +4,15 @@ public sealed class ServerMaintenanceState
     private string? _reason;
     private int _suspended;
     public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
-    public string? Reason => IsSuspended ? Volatile.Read(ref _reason) : null;
+    public string? Reason
+    {
+        get
+        {
+            if (IsSuspended)
+                return Volatile.Read(ref _reason);
+            return null;
+        }
+    }
 
     public bool TryEnter(string reason)
     {

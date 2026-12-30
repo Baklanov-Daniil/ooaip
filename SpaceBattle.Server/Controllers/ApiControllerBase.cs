@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
 using SpaceBattle.Server.Contracts;
-using SpaceBattle.Server.Hosting;
 namespace SpaceBattle.Server.Controllers;
 [ApiController]
 public abstract class ApiControllerBase : ControllerBase
