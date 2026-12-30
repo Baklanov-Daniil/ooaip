@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import ArenaMap from './ArenaMap.vue';
 import { request, gamePath } from './api';
+import { createPilot, planFlight, recordFlightAction } from './pilot';
 
 const gameId = ref(new URLSearchParams(location.search).get('game') || 'match-42');
 const snapshot = ref(null);
@@ -25,7 +26,10 @@ const formError = ref('');
 const showDiagnostics = ref(false);
 const players = computed(() => [...new Set((snapshot.value?.ships || []).map(s => s.username))]);
 const ships = computed(() => (snapshot.value?.ships || []).filter(s => s.username === user.value));
-let timer, healthTimer, polling = false, aiTimer, aiCounter = 0, disposed = false;
+let timer, healthTimer, polling = false, aiTimer, aiGeneration = 0, disposed = false;
+const pilots = new Map();
+const nextCommand = new Map();
+const lastAction = new Map();
 
 function log(title, detail, ok = true) {
   const entry = { title, detail, ok, time: new Date().toLocaleTimeString() };
@@ -62,7 +66,7 @@ async function action(path, body = {}, label = 'Операция') {
     return data;
   } catch (error) { log(label, error.message, false); return null; }
 }
-async function command(type, args = {}, username = user.value, selected = shipId.value) {
+async function command(type, args = {}, username = user.value, selected = shipId.value, silent = false) {
   const payload = {
     username: snapshot.value?.user_keys?.[username] || username,
     game_id: snapshot.value?.game_key || gameId.value,
@@ -70,7 +74,7 @@ async function command(type, args = {}, username = user.value, selected = shipId
   };
   try {
     const response = await request('/command', payload);
-    log(`${username} · ${type}`, response);
+    if (!silent) log(`${username} · ${type}`, response);
   } catch (error) { log(`${username} · ${type}`, error.message, false); }
 }
 function velocity() { return { speed: Number(speed.value), angle: Number(angle.value) }; }
@@ -120,36 +124,54 @@ async function diagnose(kind) {
   try { await request('/command', payload); log('Проверка API · ' + kind, 'Запрос принят'); }
   catch (error) { log('Проверка API · ' + kind, error.message, false); }
 }
-function stopAi() { aiRunning.value = false; clearTimeout(aiTimer); }
-async function aiStep() {
-  if (!aiRunning.value) return;
+function stopAi() {
+  aiRunning.value = false;
+  aiGeneration++;
+  clearTimeout(aiTimer);
+  pilots.clear();
+  nextCommand.clear();
+  lastAction.clear();
+}
+async function aiStep(generation) {
+  if (!aiRunning.value || generation !== aiGeneration) return;
   const state = snapshot.value;
   if (state?.status === 'finished') return stopAi();
-  aiCounter++;
-  for (const username of players.value) {
-    const mine = state?.ships?.find(s => s.username === username && s.is_alive);
-    const enemy = state?.ships?.find(s => s.username !== username && s.is_alive);
-    if (!mine || !enemy) continue;
-    const dx = enemy.position[0] - mine.position[0], dy = enemy.position[1] - mine.position[1];
-    const heading = Math.atan2(dy, dx) * 180 / Math.PI;
-    const [numerator, denominator] = mine.angle.split('/').map(Number);
-    const currentStep = denominator ? Math.round(numerator / denominator * 8) : 0;
-    const targetStep = Math.round(heading / 45);
-    const delta = ((targetStep - currentStep + 4) % 8 + 8) % 8 - 4;
-    if (delta !== 0) await command('Rotate', { delta }, username, mine.ship_id);
-    await command('Thrust', { speed: 2, angle: heading + (aiCounter % 8 < 4 ? 55 : -55) }, username, mine.ship_id);
-    if (delta === 0 && aiCounter % 2 === 0) await command('Fire', {}, username, mine.ship_id);
+  const candidates = new Map();
+  const now = performance.now();
+  for (const [index, ship] of (state?.ships || []).entries()) {
+    if (!ship.is_alive) continue;
+    if (!pilots.has(ship.ship_id)) pilots.set(ship.ship_id, createPilot(index));
+    const pilot = pilots.get(ship.ship_id);
+    const actions = planFlight(ship, state, pilot, now);
+    for (const [type, args] of actions) {
+      const key = ship.ship_id + ':' + type;
+      const list = candidates.get(ship.username) || [];
+      list.push({ ship, pilot, type, args, key, time: lastAction.get(key) ?? -Infinity });
+      candidates.set(ship.username, list);
+    }
   }
-  if (aiRunning.value) aiTimer = setTimeout(aiStep, 600);
+  // The server allows two commands per second per player. Share that budget
+  // across ships and actions, favoring the least recently served action.
+  await Promise.all([...candidates].map(async ([username, list]) => {
+    if (now < (nextCommand.get(username) || 0) || generation !== aiGeneration) return;
+    const selected = list.reduce((best, item) => item.time < best.time ? item : best);
+    nextCommand.set(username, now + 550);
+    lastAction.set(selected.key, now);
+    recordFlightAction(selected.pilot, selected.type, now);
+    await command(selected.type, selected.args, username, selected.ship.ship_id, true);
+  }));
+  if (aiRunning.value && generation === aiGeneration) aiTimer = setTimeout(() => aiStep(generation), 120);
 }
 async function startAi() {
   stopAi();
   await reset();
   aiRunning.value = true;
-  aiCounter = 0;
   aiStepTimer();
 }
-function aiStepTimer() { aiTimer = setTimeout(aiStep, 100); }
+function aiStepTimer() {
+  const generation = aiGeneration;
+  aiTimer = setTimeout(() => aiStep(generation), 150);
+}
 onMounted(() => {
   checkHealth(); poll();
   timer = setInterval(poll, 100);
