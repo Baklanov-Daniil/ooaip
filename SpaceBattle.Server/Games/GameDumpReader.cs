@@ -34,9 +34,10 @@ public static class GameDumpReader
             When(IsBadId(game.GameId), "gameId must be a non-empty string of at most 128 printable characters."),
             When(EntityKey.IsKeyText(game.GameId), "gameId must not look like a key ('g.<16 hex>')."),
             When(game.Participants is not { Length: > 0 }, "participants must list at least one player."),
-            When(game.Participants.Any(IsBadId) || game.Participants.Any(EntityKey.IsKeyText),
+            When(game.Participants is { Length: > 0 } &&
+                (game.Participants.Any(IsBadId) || game.Participants.Any(EntityKey.IsKeyText)),
                 "participant names must be non-empty strings of at most 128 printable characters and must not look like keys."),
-            When(game.Participants.Distinct(StringComparer.Ordinal).Count() != game.Participants.Length, "participants must be unique."),
+            When(game.Participants is { Length: > 0 } && game.Participants.Distinct(StringComparer.Ordinal).Count() != game.Participants.Length, "participants must be unique."),
             When(game.Ships is not { Length: > 0 }, "ships must list at least one ship.")
         }.FirstOrDefault(error => error is not null);
         if (basicError is not null)

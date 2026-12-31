@@ -60,16 +60,16 @@ public sealed class GameCommandProcessor : ICommandProcessor
         }
         if (!_argumentParser.TryParseOptionalShipId(envelope.Command.Args, out var shipId, out var parseError))
         {
-            return CommandExecutionResult.Failure(parseError ?? "Invalid ship_id argument.");
+            return CommandExecutionResult.Failure(parseError!);
 
         }
         if (!session.TryResolveShip(envelope.Username, shipId, out var ship, out var resolveError))
         {
-            return CommandExecutionResult.Failure(resolveError ?? "Ship was not found.");
+            return CommandExecutionResult.Failure(resolveError!);
         }
         if (!handler.TryCreateCommand(session, ship!, envelope.Command, out var domainCommand, out var validationError))
         {
-            return CommandExecutionResult.Failure(validationError ?? "Invalid command arguments.");
+            return CommandExecutionResult.Failure(validationError!);
 
         }
         domainCommand!.Execute();
@@ -87,7 +87,7 @@ public sealed class GameCommandProcessor : ICommandProcessor
         if (!handler.TryExecute(session, payload, out var error))
         {
 
-            return CommandExecutionResult.Failure(error ?? "System command failed.");
+            return CommandExecutionResult.Failure(error!);
         }
         return new CommandExecutionResult(true, null, null);
     }

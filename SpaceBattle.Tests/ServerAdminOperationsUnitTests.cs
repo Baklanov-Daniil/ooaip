@@ -421,4 +421,56 @@ public sealed class GameDumpReaderTests
         Assert.False(GameDumpReader.TryBuildPlan(outsideArena, Defaults, out _, out _, out var spawnError));
         Assert.Contains("outside the arena", spawnError);
     }
+
+    [Fact]
+    public void DumpReaderHandlesOrderedShipsRulesAndFuel()
+    {
+        var ordered = MinimalRecord("ordered") with
+        {
+            Ships =
+            [
+                new GameDumpShip("player1-2", "player1"),
+                new GameDumpShip("player1", "player1"),
+                new GameDumpShip("player2", "player2")
+            ]
+        };
+        Assert.True(GameDumpReader.TryBuildPlan(ordered, Defaults, out _, out _, out _));
+
+        var emptyRules = MinimalRecord("empty-rules") with
+        {
+            Rules = new GameDumpRules(1, 1, 1, 0, new GameDumpProjectileRules(1, 1, 1), false, new Dictionary<string, GameDumpShipRules>())
+        };
+        Assert.False(GameDumpReader.TryBuildPlan(emptyRules, Defaults, out _, out _, out var emptyError));
+        Assert.Contains("rules.ships", emptyError);
+
+        var outOfRange = MinimalRecord("range") with
+        {
+            Rules = new GameDumpRules(0, 1, 1, 0, new GameDumpProjectileRules(1, 1, 1), false,
+                new Dictionary<string, GameDumpShipRules>
+                {
+                    ["player1"] = new(100, 3, null, 1, null, null, null, null),
+                    ["player2"] = new(100, 3, null, 1, null, null, null, null)
+                })
+        };
+        Assert.False(GameDumpReader.TryBuildPlan(outOfRange, Defaults, out _, out _, out var rangeError));
+        Assert.Contains("out of range", rangeError);
+
+        var noFuel = MinimalRecord("fuel") with
+        {
+            Rules = new GameDumpRules(120, 22, 14, 10, new GameDumpProjectileRules(3, 20, 20), false,
+                new Dictionary<string, GameDumpShipRules>
+                {
+                    ["player1"] = new(100, 3, null, 1, null, null, null, null),
+                    ["player2"] = new(100, 3, null, 1, null, null, null, null)
+                })
+        };
+        Assert.True(GameDumpReader.TryBuildPlan(noFuel, Defaults, out _, out _, out _));
+
+        var zeroAngle = MinimalRecord("angle") with
+        {
+            Ships = [new GameDumpShip("player1", "player1") { Angle = "1/0" }, new GameDumpShip("player2", "player2")]
+        };
+        Assert.False(GameDumpReader.TryBuildPlan(zeroAngle, Defaults, out _, out _, out var angleError));
+        Assert.NotNull(angleError);
+    }
 }

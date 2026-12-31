@@ -355,9 +355,7 @@ public sealed partial class GameSession
     private double HealthRatio(string shipId)
     {
         var ship = _ships[shipId];
-        if (ship.MaxHp > 0)
-            return (double)ship.Hp / ship.MaxHp;
-        return 0;
+        return (double)ship.Hp / ship.MaxHp;
     }
 
     private string StatusText

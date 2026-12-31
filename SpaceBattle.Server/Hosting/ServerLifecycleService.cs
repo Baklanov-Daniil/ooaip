@@ -80,18 +80,18 @@ public sealed class ServerLifecycleService(
         return ApiOperationResult<RestoreCounts>.Success(result.Counts!);
     }
 
-    public async Task<ApiOperationResult<string>> ShutdownAsync(CancellationToken ct)
+    public async Task<ApiOperationResult<byte[]>> ShutdownAsync(CancellationToken ct)
     {
         var records = await persistence.DumpAsync(ct);
         if (records is null)
-            return ApiOperationResult<string>.Failure(409, "A dump or restore is already in progress; retry shutdown in a moment", retryAfterSeconds: 2);
+            return ApiOperationResult<byte[]>.Failure(409, "A dump or restore is already in progress; retry shutdown in a moment", retryAfterSeconds: 2);
         _ = Task.Run(async () =>
         {
             await Task.Delay(500, CancellationToken.None);
             lifetime.StopApplication();
         });
-        return ApiOperationResult<string>.Success(
-            journalReader.BuildServerLog(),
+        return ApiOperationResult<byte[]>.Success(
+            Encoding.UTF8.GetBytes(journalReader.BuildServerLog()),
             headers: new Dictionary<string, string>
             {
                 [AdminProtocol.XDumpSizeBytesHeader] = records.Count.ToString(CultureInfo.InvariantCulture),

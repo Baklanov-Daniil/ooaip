@@ -25,7 +25,7 @@ internal static class AdminProtocol
     }
 }
 
-internal sealed class SizeLimitedStream(Stream inner, long maxBytes) : Stream
+public sealed class SizeLimitedStream(Stream inner, long maxBytes) : Stream
 {
     private long _read;
 

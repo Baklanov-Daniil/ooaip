@@ -23,8 +23,6 @@ public sealed class GameCommandService(
         if (string.IsNullOrWhiteSpace(id))
             id = NewGameId();
         var participants = BuildParticipants(request.Participants);
-        if (participants.Length == 0)
-            return ApiOperationResult<GameStateSnapshot>.Failure(400, "At least one valid participant is required");
         if (EntityKey.IsKeyText(id) || participants.Any(EntityKey.IsKeyText))
             return ApiOperationResult<GameStateSnapshot>.Failure(400, "Game id and participant names must not look like keys ('g.<16 hex>' or 'u.<16 hex>')");
         var (rules, rulesError) = TryBuildRules(request, participants);
@@ -47,8 +45,7 @@ public sealed class GameCommandService(
     public ApiOperationResult<CreateDefaultGameResponse> CreateDefaultGame()
     {
         var id = NewGameId();
-        if (!registry.TryRegisterGame(id, ["player1", "player2"], autoTickEnabled: false))
-            return ApiOperationResult<CreateDefaultGameResponse>.Failure(409, $"Game '{id}' already exists");
+        registry.TryRegisterGame(id, ["player1", "player2"], autoTickEnabled: false);
         logger.LogInformation("Default game {GameId} created from the admin panel", id);
         journalWriter.ServerLine($"game created: {id} (default, admin panel)");
         return ApiOperationResult<CreateDefaultGameResponse>.Success(

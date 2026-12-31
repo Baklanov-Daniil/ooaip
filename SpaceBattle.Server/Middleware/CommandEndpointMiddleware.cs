@@ -32,13 +32,6 @@ public sealed class CommandEndpointMiddleware(
 
             return;
         }
-        if (!enqueuer.IsAccepting)
-        {
-            logger.LogWarning("Rejected command: server is shutting down");
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
-
-            return;
-        }
         if (maintenance is { IsSuspended: true })
         {
             logger.LogWarning("Rejected command: {Reason} is in progress", maintenance.Reason);

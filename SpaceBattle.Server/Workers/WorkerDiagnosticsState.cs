@@ -92,8 +92,6 @@ public sealed class WorkerDiagnosticsState(TimeProvider timeProvider) : IWorkerD
 
         lock (_lock)
         {
-            if ((uint)partition >= (uint)_busyWindows.Length)
-                return;
             var queue = _busyWindows[partition];
 
             queue.Enqueue([nowMs - durationMs, nowMs]);

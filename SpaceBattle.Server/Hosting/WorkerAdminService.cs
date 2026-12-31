@@ -31,8 +31,6 @@ public sealed class WorkerAdminService(
         var depths = queues.GetGameQueueDepths();
         var rows = states.GetGameIds()
             .Select(id => BuildGameAdminRow(id, depths))
-            .Where(row => row is not null)
-            .Cast<AdminGameStateRow>()
             .OrderByDescending(row => registry.CreatedAt(row.GameId))
             .ToArray();
         return new AdminGameStateResponse(rows);
@@ -70,6 +68,9 @@ public sealed class WorkerAdminService(
         var (action, actionError) = ResolveGameAction(request.GameAction, routing.RunningPartitionCount > 1);
         if (actionError is not null)
             return ApiOperationResult<object>.Failure(400, actionError);
+        var last = routing.RunningPartitionCount <= 1;
+        if (last && action == StopWorkerRequest.Migrate)
+            return ApiOperationResult<object>.Failure(409, "This is the last running worker: the games cannot migrate anywhere, they will be paused");
         var owned = states.GetGameIds().Where(id => sessions.PartitionOfGame(id, routing) == partition).ToArray();
         if (owned.Length > 0 && action is null)
         {
@@ -116,14 +117,13 @@ public sealed class WorkerAdminService(
         return ApiOperationResult<object>.Success(new { status = "running", partition });
     }
 
-    private AdminGameStateRow? BuildGameAdminRow(string id, IReadOnlyDictionary<string, int> depths)
+    private AdminGameStateRow BuildGameAdminRow(string id, IReadOnlyDictionary<string, int> depths)
     {
-        if (!states.TryGetSnapshot(id, out var snapshot))
-            return null;
+        states.TryGetSnapshot(id, out var snapshot);
         var depth = 0;
         if (depths.TryGetValue(id, out var queued))
             depth = queued;
-        return new AdminGameStateRow(snapshot.GameId, snapshot.Tick, depth, snapshot.Status, snapshot.AutoTick)
+        return new AdminGameStateRow(snapshot!.GameId, snapshot.Tick, depth, snapshot.Status, snapshot.AutoTick)
         {
             CreatedAt = registry.CreatedAt(id)
         };
@@ -137,15 +137,15 @@ public sealed class WorkerAdminService(
             workerByIndex.TryGetValue(q.Index, out var worker);
             return new AdminPartitionState(
                 q.Index, q.Depth, q.Capacity, FillRatio(q),
-                q.EnqueuedTotal, q.RejectedTotal, worker?.ProcessedTotal ?? 0, worker?.FailedTotal ?? 0,
-                worker?.BusyMilliseconds ?? 0, worker?.Utilization ?? 0, worker?.ThroughputPerSecond ?? 0,
-                worker?.LastProcessedAt, AdminPartitionState.StateOf(q.Stopped));
+                q.EnqueuedTotal, q.RejectedTotal, worker!.ProcessedTotal, worker.FailedTotal,
+                worker.BusyMilliseconds, worker.Utilization, worker.ThroughputPerSecond,
+                worker.LastProcessedAt, AdminPartitionState.StateOf(q.Stopped));
         }).ToArray();
     }
 
     private AdminGameInPartitionState[] BuildGames() =>
         states.GetGameIds()
-            .OrderByDescending(id => registry.CreatedAt(id) ?? DateTimeOffset.MinValue)
+            .OrderByDescending(id => registry.CreatedAt(id)!.Value)
             .Select(BuildGameAdminState)
             .ToArray();
 
@@ -154,8 +154,8 @@ public sealed class WorkerAdminService(
         sessions.TryGetGame(id, out var session);
         states.TryGetSnapshot(id, out var snapshot);
         return new AdminGameInPartitionState(
-            id, routing.Resolve(id), snapshot?.Status ?? "unknown", snapshot?.Tick ?? 0,
-            snapshot?.AutoTick ?? false, snapshot?.FuelEnabled ?? false, session?.Participants.ToArray() ?? [], snapshot?.Ships.Count ?? 0)
+            id, routing.Resolve(id), snapshot!.Status, snapshot.Tick,
+            snapshot.AutoTick, snapshot.FuelEnabled, session!.Participants.ToArray(), snapshot.Ships.Count)
         {
             MigrationState = MigrationStateOf(session),
             MigrationTargetPartition = MigrationTargetOf(session),
@@ -182,30 +182,22 @@ public sealed class WorkerAdminService(
         }).ToArray();
     }
 
-    private double? Uptime(DateTimeOffset now)
-    {
-        if (workers.StartedAt is { } started)
-            return (now - started).TotalMilliseconds;
-        return null;
-    }
+    private double? Uptime(DateTimeOffset now) =>
+        (now - workers.StartedAt!.Value).TotalMilliseconds;
 
-    private static double FillRatio(PartitionQueueStats stats)
-    {
-        if (stats.Capacity > 0)
-            return (double)stats.Depth / stats.Capacity;
-        return 0;
-    }
+    private static double FillRatio(PartitionQueueStats stats) =>
+        (double)stats.Depth / stats.Capacity;
 
-    private static string MigrationStateOf(GameSession? session)
+    private static string MigrationStateOf(GameSession session)
     {
-        if (session?.IsMigrating == true)
+        if (session.IsMigrating)
             return "migrating";
         return "active";
     }
 
-    private static int? MigrationTargetOf(GameSession? session)
+    private static int? MigrationTargetOf(GameSession session)
     {
-        if (session?.IsMigrating == true)
+        if (session.IsMigrating)
             return session.MigrationTarget?.ToPartition;
         return null;
     }
@@ -283,8 +275,6 @@ public sealed class WorkerAdminService(
                 return (StopWorkerRequest.Migrate, null);
             return (StopWorkerRequest.Pause, null);
         }
-        if (action == StopWorkerRequest.Migrate && !hasAlternativeWorker)
-            return (null, "This is the last running worker: the games cannot migrate anywhere, they will be paused");
         if (action == StopWorkerRequest.Migrate || action == StopWorkerRequest.Pause)
             return (action, null);
         return (null, $"Unknown game_action '{action}': use \"migrate\", \"pause\" or \"auto\"");

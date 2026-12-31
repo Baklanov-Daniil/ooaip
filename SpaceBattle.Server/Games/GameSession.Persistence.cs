@@ -71,7 +71,7 @@ public sealed partial class GameSession
 
     private static int ProjectileNumber(string id)
     {
-        if (int.TryParse(id.AsSpan("p-".Length), out var number))
+        if (id.Length > 2 && int.TryParse(id.AsSpan(2), out var number))
             return number;
         return 0;
     }
