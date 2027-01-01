@@ -34,7 +34,7 @@ public sealed class HashRoutingTable : IRoutingTable
         if ((uint)partition >= (uint)_stopped.Length)
             throw new ArgumentOutOfRangeException(nameof(partition));
 
-        Volatile.Write(ref _stopped[partition], Flag(stopped));
+        Volatile.Write(ref _stopped[partition], stopped ? 1 : 0);
     }
     public int Resolve(string gameIdOrKey)
 
@@ -45,21 +45,15 @@ public sealed class HashRoutingTable : IRoutingTable
         if (EntityKey.TryParse(gameIdOrKey, out var parsed))
         {
 
-            if (_routes.TryGetValue(parsed.Hash, out var byKey))
-                return byKey.Partition;
-            return DefaultPartition(parsed.Hash);
+            return _routes.TryGetValue(parsed.Hash, out var byKey) ? byKey.Partition : DefaultPartition(parsed.Hash);
 
         }
         var key = EntityKey.ForGame(gameIdOrKey);
         return _routes.GetOrAdd(key.Hash, (_, k) => new GameRoute(k, DefaultPartition(k.Hash)), key).Partition;
     }
 
-    public int PartitionOf(in EntityKey key)
-    {
-        if (_routes.TryGetValue(key.Hash, out var route))
-            return route.Partition;
-        return DefaultPartition(key.Hash);
-    }
+    public int PartitionOf(in EntityKey key) =>
+        _routes.TryGetValue(key.Hash, out var route) ? route.Partition : DefaultPartition(key.Hash);
     public bool TryGet(string gameIdOrKey, [NotNullWhen(true)] out GameRoute? route)
 
     {
@@ -113,18 +107,16 @@ public sealed class HashRoutingTable : IRoutingTable
         return _routes.TryUpdate(key.Hash, current with { Partition = partition }, current);
 
     }
-    private static int Flag(bool value)
-    {
-        if (value)
-            return 1;
-        return 0;
-    }
-
     private int DefaultPartition(ulong hash)
     {
         var start = (int)(hash % (uint)PartitionCount);
-        return Enumerable.Range(0, PartitionCount)
-            .Select(offset => (start + offset) % PartitionCount)
-            .FirstOrDefault(partition => !IsPartitionStopped(partition), start);
+        for (var offset = 0; offset < PartitionCount; offset++)
+
+        {
+            var candidate = (start + offset) % PartitionCount;
+            if (!IsPartitionStopped(candidate))
+                return candidate;
+        }
+        return start;
     }
 }

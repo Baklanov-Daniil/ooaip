@@ -130,21 +130,136 @@ public sealed class CommandWorkerService(
         {
             var result = await processor.ProcessAsync(command, stoppingToken).ConfigureAwait(false);
             var completedAt = timeProvider.GetUtcNow();
-            failed = !result.Succeeded;
+            var target = GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username);
+            var parameters = System.Text.Json.JsonSerializer.Serialize(command.Envelope.Command.Args);
+
             if (result.Succeeded)
-                RecordSuccess(command, result, completedAt);
+            {
+                statusWriter.MarkSucceeded(command.CommandId, result.Snapshot, completedAt);
+                if (!command.IsSystemCommand)
+                    journal.Record(command.GameId, new GameLogEntry(
+                    completedAt,
+                    command.Envelope.Username,
+                    command.Envelope.Command.Type,
+                    command.CommandId,
+                    "succeeded",
+                    null,
+                    target,
+                    command.Envelope.Command.Args.GetRawText(),
+                    command.Sequence,
+                    command.Partition));
+                if (command.IsSystemCommand)
+                {
+                    journal.ServerLine(
+                        $"system command succeeded game={command.GameId} type={command.Envelope.Command.Type} args={parameters} id={command.CommandId} seq={command.Sequence} worker=#{command.Partition}");
+                    logger.LogDebug(
+                        "System command {CommandType} ({CommandId}) succeeded for game {GameId} on partition {Partition}",
+                        command.Envelope.Command.Type,
+                        command.CommandId,
+                        command.GameId,
+                        command.Partition);
+                }
+                else
+                {
+                    logger.LogInformation(
+                        "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) succeeded on partition {Partition}",
+                        command.CommandId,
+                        command.Sequence,
+                        command.GameId,
+
+                        command.Envelope.Username,
+                        target,
+                        command.Envelope.Command.Type,
+                        parameters,
+                        command.Partition);
+                }
+            }
             else
-                RecordFailure(command, result.ErrorMessage ?? "Command execution failed.", completedAt);
+            {
+                failed = true;
+                var reason = result.ErrorMessage ?? "Command execution failed.";
+                statusWriter.MarkFailed(command.CommandId, reason, completedAt);
+                if (!command.IsSystemCommand)
+                    journal.Record(command.GameId, new GameLogEntry(
+                    completedAt,
+                    command.Envelope.Username,
+                    command.Envelope.Command.Type,
+                    command.CommandId,
+                    "failed",
+                    reason,
+                    target,
+                    command.Envelope.Command.Args.GetRawText(),
+                    command.Sequence,
+                    command.Partition));
+                logger.LogWarning(
+                    "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) failed on partition {Partition}: {Reason}",
+                    command.CommandId,
+                    command.Sequence,
+                    command.GameId,
+                    command.Envelope.Username,
+                    target,
+                    command.Envelope.Command.Type,
+                    parameters,
+                    command.Partition,
+                    reason);
+            }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            RecordCancelled(command);
+            journal.Record(command.GameId, new GameLogEntry(
+                timeProvider.GetUtcNow(),
+                command.Envelope.Username,
+                command.Envelope.Command.Type,
+                command.CommandId,
+                "cancelled",
+                "Server stopped before command completed.",
+                GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
+                command.Envelope.Command.Args.GetRawText(),
+                command.Sequence,
+                command.Partition));
+            statusWriter.MarkCancelled(
+                command.CommandId,
+                "Server stopped before command completed.",
+                timeProvider.GetUtcNow());
+            logger.LogWarning(
+                "Command {CommandId} (seq={Sequence}, game={GameId}) cancelled due to server shutdown",
+                command.CommandId,
+
+                command.Sequence,
+                command.GameId);
             throw;
         }
         catch (Exception ex)
+
         {
             failed = true;
-            RecordInternalError(command, ex);
+            journal.Record(command.GameId, new GameLogEntry(
+                timeProvider.GetUtcNow(),
+                command.Envelope.Username,
+
+                command.Envelope.Command.Type,
+                command.CommandId,
+                "failed",
+                "Command processing failed due to an internal error.",
+                GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
+
+                command.Envelope.Command.Args.GetRawText(),
+                command.Sequence,
+                command.Partition));
+            statusWriter.MarkFailed(
+
+                command.CommandId,
+                "Command processing failed due to an internal error.",
+                timeProvider.GetUtcNow());
+            logger.LogError(
+                ex,
+                "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) threw an unhandled exception on partition {Partition}; worker continuing",
+                command.CommandId,
+                command.Sequence,
+
+                command.GameId,
+                command.Envelope.Command.Type,
+                command.Partition);
         }
         finally
         {
@@ -154,130 +269,6 @@ public sealed class CommandWorkerService(
                 failed);
         }
     }
-
-    private void RecordSuccess(QueuedCommand command, CommandExecutionResult result, DateTimeOffset completedAt)
-    {
-        statusWriter.MarkSucceeded(command.CommandId, result.Snapshot, completedAt);
-        var target = GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username);
-        var parameters = System.Text.Json.JsonSerializer.Serialize(command.Envelope.Command.Args);
-        if (command.IsSystemCommand)
-        {
-            journal.ServerLine(
-                $"system command succeeded game={command.GameId} type={command.Envelope.Command.Type} args={parameters} id={command.CommandId} seq={command.Sequence} worker=#{command.Partition}");
-            logger.LogDebug(
-                "System command {CommandType} ({CommandId}) succeeded for game {GameId} on partition {Partition}",
-                command.Envelope.Command.Type,
-                command.CommandId,
-                command.GameId,
-                command.Partition);
-            return;
-        }
-        journal.Record(command.GameId, new GameLogEntry(
-            completedAt,
-            command.Envelope.Username,
-            command.Envelope.Command.Type,
-            command.CommandId,
-            "succeeded",
-            null,
-            target,
-            command.Envelope.Command.Args.GetRawText(),
-            command.Sequence,
-            command.Partition));
-        logger.LogInformation(
-            "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) succeeded on partition {Partition}",
-            command.CommandId,
-            command.Sequence,
-            command.GameId,
-            command.Envelope.Username,
-            target,
-            command.Envelope.Command.Type,
-            parameters,
-            command.Partition);
-    }
-
-    private void RecordFailure(QueuedCommand command, string reason, DateTimeOffset completedAt)
-    {
-        statusWriter.MarkFailed(command.CommandId, reason, completedAt);
-        var target = GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username);
-        var parameters = System.Text.Json.JsonSerializer.Serialize(command.Envelope.Command.Args);
-        if (!command.IsSystemCommand)
-        {
-            journal.Record(command.GameId, new GameLogEntry(
-                completedAt,
-                command.Envelope.Username,
-                command.Envelope.Command.Type,
-                command.CommandId,
-                "failed",
-                reason,
-                target,
-                command.Envelope.Command.Args.GetRawText(),
-                command.Sequence,
-                command.Partition));
-        }
-        logger.LogWarning(
-            "Command {CommandId} (seq={Sequence}, game={GameId}, from={Username}, to={Target}, type={CommandType}, args={Args}) failed on partition {Partition}: {Reason}",
-            command.CommandId,
-            command.Sequence,
-            command.GameId,
-            command.Envelope.Username,
-            target,
-            command.Envelope.Command.Type,
-            parameters,
-            command.Partition,
-            reason);
-    }
-
-    private void RecordCancelled(QueuedCommand command)
-    {
-        journal.Record(command.GameId, new GameLogEntry(
-            timeProvider.GetUtcNow(),
-            command.Envelope.Username,
-            command.Envelope.Command.Type,
-            command.CommandId,
-            "cancelled",
-            "Server stopped before command completed.",
-            GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
-            command.Envelope.Command.Args.GetRawText(),
-            command.Sequence,
-            command.Partition));
-        statusWriter.MarkCancelled(
-            command.CommandId,
-            "Server stopped before command completed.",
-            timeProvider.GetUtcNow());
-        logger.LogWarning(
-            "Command {CommandId} (seq={Sequence}, game={GameId}) cancelled due to server shutdown",
-            command.CommandId,
-            command.Sequence,
-            command.GameId);
-    }
-
-    private void RecordInternalError(QueuedCommand command, Exception exception)
-    {
-        journal.Record(command.GameId, new GameLogEntry(
-            timeProvider.GetUtcNow(),
-            command.Envelope.Username,
-            command.Envelope.Command.Type,
-            command.CommandId,
-            "failed",
-            "Command processing failed due to an internal error.",
-            GetCommandTarget(command.Envelope.Command.Args, command.Envelope.Username),
-            command.Envelope.Command.Args.GetRawText(),
-            command.Sequence,
-            command.Partition));
-        statusWriter.MarkFailed(
-            command.CommandId,
-            "Command processing failed due to an internal error.",
-            timeProvider.GetUtcNow());
-        logger.LogError(
-            exception,
-            "Command {CommandId} (seq={Sequence}, game={GameId}, type={CommandType}) threw an unhandled exception on partition {Partition}; worker continuing",
-            command.CommandId,
-            command.Sequence,
-            command.GameId,
-            command.Envelope.Command.Type,
-            command.Partition);
-    }
-
     private void MarkRemainingAsCancelled()
     {
         var remaining = queue.DrainRemaining();

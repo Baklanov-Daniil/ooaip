@@ -61,6 +61,13 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
         var length = Math.Sqrt(dx * dx + dy * dy);
         var vx = (int)Math.Round(dx / length * speed);
         var vy = (int)Math.Round(dy / length * speed);
+        if (vx == 0 && vy == 0)
+        {
+
+            vx = Math.Sign(dx) * speed;
+            vy = Math.Sign(dy) * speed;
+        }
+
         return new Vector(vx, vy);
     }
     private static Vector VelocityFromAngle(Angle angle, int speed)
@@ -68,6 +75,10 @@ public sealed class FireCommandHandler(ICommandArgumentParser argumentParser) : 
         var rad = angle.ToRadians();
         var vx = (int)Math.Round(Math.Cos(rad) * speed);
         var vy = (int)Math.Round(Math.Sin(rad) * speed);
+        if (vx == 0 && vy == 0)
+        {
+            vx = speed;
+        }
         return new Vector(vx, vy);
 
     }

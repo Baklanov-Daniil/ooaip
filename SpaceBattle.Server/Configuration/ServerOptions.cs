@@ -10,4 +10,5 @@ public sealed class ServerOptions
     public RoutingOptions Routing { get; set; } = new();
     public CommandStatusStoreOptions StatusStore { get; set; } = new();
     public SimulationOptions Simulation { get; set; } = new();
+    public SpaceBattle.Server.Cluster.ClusterOptions Cluster { get; set; } = new();
 }

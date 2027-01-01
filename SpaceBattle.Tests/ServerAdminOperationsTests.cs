@@ -632,72 +632,26 @@ public sealed class ServerAdminOperationsTests
         Assert.Equal(HttpStatusCode.OK, wrapped.StatusCode);
     }
     [Fact]
-    public async Task RootServesTheArenaAndTheAdminPanelHasTheNewControls()
+    public async Task RootAndAdminServeVueEntryPointsAndTheirAssets()
     {
         using var factory = NewFactory();
         using var client = JsonClient(factory);
-        var arena = await client.GetAsync("/");
-        Assert.Equal(HttpStatusCode.OK, arena.StatusCode);
-        Assert.Equal("text/html", arena.Content.Headers.ContentType?.MediaType);
-        var arenaHtml = await arena.Content.ReadAsStringAsync();
-        Assert.Contains("<html", arenaHtml);
-        Assert.Contains("params.get('game')", arenaHtml);
 
-        var admin = await client.GetAsync("/admin.html");
-        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
-        var html = await admin.Content.ReadAsStringAsync();
-        Assert.Contains("window.open(url, '_blank')", html);
-
-        Assert.Contains("openPage('/')", html);
-
-        Assert.Contains("openPage('/?game=", html);
-        Assert.DoesNotContain("location.href", html);
-
-        var workersTable = html[html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal)..html.IndexOf("Состояние игр", StringComparison.Ordinal)];
-        Assert.DoesNotContain("Пик очереди", workersTable);
-        Assert.Contains("<th>Управление</th>", workersTable);
-        Assert.Contains("stopWorkerSmart(${p.index})", html);
-
-        Assert.Contains("startWorker(${p.index})", html);
-        Assert.DoesNotContain("p.peak_queue_depth", html);
-        Assert.True(
-            html.IndexOf("Воркеры и очереди команд", StringComparison.Ordinal) <
-            html.IndexOf("Состояние игр", StringComparison.Ordinal) &&
-            html.IndexOf("Состояние игр", StringComparison.Ordinal) < html.IndexOf("Игры по воркерам", StringComparison.Ordinal),
-            "«Состояние игр» must sit between the worker and game tables");
-        Assert.Contains("/admin/games/state", html);
-        Assert.Contains("renderGameState", html);
-        Assert.DoesNotContain("q.peak_queue_depth", html);
-        Assert.DoesNotContain("p.utilization", html);
-        Assert.Contains("p.throughput", html);
-        Assert.Contains("/admin/dump", html);
-        Assert.Contains("/admin/restore", html);
-        Assert.Contains("/force-end", html);
-        Assert.Contains("Завершить игру ${gameId}? Это действие необратимо.", html);
-        Assert.Contains("Перенести</button>", html);
-        Assert.Contains("<select class=\"migrate\"", html);
-        Assert.Contains("/admin/workers/${partition}/stop", html);
-        Assert.Contains("/admin/workers/${partition}/start", html);
-        Assert.Contains("createDefaultGame()", html);
-
-        Assert.Contains("/admin/games/create-default", html);
-
-        Assert.Contains("stopWorkerSmart(${p.index})", html);
-        Assert.Contains("game_action: 'auto'", html);
-        Assert.DoesNotContain("Топливо", html);
-        Assert.Contains("p.throughput", html);
-        Assert.Contains("setGameAutoTick", html);
-        Assert.Contains("simulation/${enabled", html);
-
-        Assert.Contains("/admin/log", html);
-        Assert.Contains("/admin/games/${encodeURIComponent(gameId)}/log", html);
-        Assert.Contains("/admin/shutdown", html);
-
-        Assert.Contains("downloadServerLog", html);
-        Assert.Contains("downloadGameLog", html);
-        Assert.Contains("Остановка сервера", html);
-        Assert.Contains("game-finished", html);
-        Assert.DoesNotContain("p.utilization", html);
+        foreach (var route in new[] { "/", "/admin.html" })
+        {
+            var response = await client.GetAsync(route);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains("<div id=\"app\"></div>", html);
+            var assets = System.Text.RegularExpressions.Regex.Matches(html, @"(?:src|href)=""(/assets/[^""]+)""");
+            Assert.NotEmpty(assets);
+            foreach (System.Text.RegularExpressions.Match asset in assets)
+            {
+                var assetResponse = await client.GetAsync(asset.Groups[1].Value);
+                Assert.Equal(HttpStatusCode.OK, assetResponse.StatusCode);
+            }
+        }
     }
     [Fact]
     public async Task MalformedJsonFieldIs400Not500()

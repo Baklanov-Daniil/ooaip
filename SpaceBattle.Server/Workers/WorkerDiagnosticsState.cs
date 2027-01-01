@@ -92,6 +92,8 @@ public sealed class WorkerDiagnosticsState(TimeProvider timeProvider) : IWorkerD
 
         lock (_lock)
         {
+            if ((uint)partition >= (uint)_busyWindows.Length)
+                return;
             var queue = _busyWindows[partition];
 
             queue.Enqueue([nowMs - durationMs, nowMs]);
@@ -123,9 +125,7 @@ public sealed class WorkerDiagnosticsState(TimeProvider timeProvider) : IWorkerD
                     : UtilizationWindowMs);
                 var busyInWindow = Math.Min(_busyWindowTotals[i], windowMs);
                 var windowSeconds = Math.Max(0.001, windowMs / 1000.0);
-                var throughput = 0.0;
-            if (_processedInWindow.Length > i)
-                throughput = _processedInWindow[i].Count / windowSeconds;
+                var throughput = _processedInWindow.Length > i ? _processedInWindow[i].Count / windowSeconds : 0;
                 stats[i] = new PartitionWorkerStats(
                     i,
                     Volatile.Read(ref _processedTotals[i]),

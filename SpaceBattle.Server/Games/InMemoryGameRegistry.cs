@@ -34,21 +34,29 @@ public sealed class InMemoryGameRegistry : IGameRegistry
         TryResolveGame(gameId, out var session) && session.IsMigrating;
     public bool TryResolveGame(string? gameIdOrKey, [NotNullWhen(true)] out GameSession? session)
     {
-        session = null;
         if (string.IsNullOrEmpty(gameIdOrKey))
+        {
+
+            session = null;
             return false;
+        }
         if (EntityKey.TryParse(gameIdOrKey, out var key))
         {
+
             session = null;
-            if (key.Kind == EntityKey.GameKind && _games.TryGetValue(key.Hash, out var byKey))
-                session = byKey;
-            return session is not null;
+            return key.Kind == EntityKey.GameKind && _games.TryGetValue(key.Hash, out session);
+
         }
-        session = _games.TryGetValue(EntityKey.HashOf(gameIdOrKey), out var byName) &&
-                  string.Equals(byName.GameId, gameIdOrKey, StringComparison.Ordinal)
-            ? byName
-            : null;
-        return session is not null;
+
+        if (_games.TryGetValue(EntityKey.HashOf(gameIdOrKey), out session) &&
+            string.Equals(session.GameId, gameIdOrKey, StringComparison.Ordinal))
+
+        {
+            return true;
+
+        }
+        session = null;
+        return false;
     }
     public bool TryGetGame(string gameId, [NotNullWhen(true)] out GameSession? session) =>
         TryResolveGame(gameId, out session);
@@ -66,12 +74,9 @@ public sealed class InMemoryGameRegistry : IGameRegistry
     }
     public IReadOnlyList<string> GetGameIds() =>
         _games.Values.Select(session => session.GameId).OrderBy(id => id, StringComparer.Ordinal).ToArray();
-    public DateTimeOffset? CreatedAt(string gameId)
-    {
-        if (EntityKey.ForGame(gameId) is { } key && _createdAt.TryGetValue(key.Hash, out var at))
-            return at;
-        return null;
-    }
+    public DateTimeOffset? CreatedAt(string gameId) =>
+
+        EntityKey.ForGame(gameId) is { } key && _createdAt.TryGetValue(key.Hash, out var at) ? at : null;
     public IReadOnlyList<AutoTickGame> GetAutoTickGames() =>
         _games.Values
 
@@ -111,22 +116,47 @@ public sealed class InMemoryGameRegistry : IGameRegistry
         var gameKey = EntityKey.ForGame(gameId);
         if (_games.ContainsKey(gameKey.Hash))
             return false;
-        var effectiveFleet = fleet ?? (fleetSize is > 1
-            ? participants.ToDictionary(participant => participant, _ => fleetSize.Value, StringComparer.Ordinal)
-            : null);
-        var session = new GameSession(GameRulesAdapter.BuildSpec(
-            gameId,
-            participants,
-            rules ?? GameRules.Empty,
-            _simulation,
-            autoTickEnabled,
-            arenaSpawn,
-            effectiveFleet));
+        GameSession session;
+        if (rules is null && fleet is null && fleetSize is null)
+        {
+            session = new GameSession(GameRulesAdapter.BuildSpec(
+                gameId, participants, GameRules.Empty, _simulation, autoTickEnabled, arenaSpawn, fleet: null));
+
+        }
+        else
+        {
+            var effectiveFleet = fleet;
+            if (effectiveFleet is null && fleetSize is > 1)
+            {
+                effectiveFleet = participants.ToDictionary(
+                    participant => participant,
+
+                    _ => fleetSize.Value,
+                    StringComparer.Ordinal);
+            }
+            session = new GameSession(GameRulesAdapter.BuildSpec(
+                gameId,
+                participants,
+                rules ?? GameRules.Empty,
+                _simulation,
+
+                autoTickEnabled,
+                arenaSpawn,
+                effectiveFleet));
+        }
 
         _routingTable?.TryRegister(gameId, out _, out _);
         _createdAt.TryAdd(gameKey.Hash, DateTimeOffset.UtcNow);
         return _games.TryAdd(gameKey.Hash, session);
     }
+    public bool Remove(string gameId)
+    {
+        if (!TryResolveGame(gameId, out var session))
+            return false;
+        _createdAt.TryRemove(EntityKey.ForGame(session.GameId).Hash, out _);
+        return _games.TryRemove(EntityKey.ForGame(session.GameId).Hash, out _);
+    }
+
     public bool TryRegisterRestoredGame(string gameId, GameSessionSpec spec, RestoredGameState state)
     {
         ArgumentNullException.ThrowIfNull(spec);

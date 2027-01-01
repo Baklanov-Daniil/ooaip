@@ -36,12 +36,9 @@ public sealed record EffectiveGameRules(
     IReadOnlyDictionary<string, EffectiveShipRules> Ships)
 
 {
-    public EffectiveShipRules ForShip(string shipId)
-    {
-        if (Ships.TryGetValue(shipId, out var rules))
-            return rules;
-        return EffectiveShipRules.Default;
-    }
+    public EffectiveShipRules ForShip(string shipId) =>
+
+        Ships.TryGetValue(shipId, out var rules) ? rules : EffectiveShipRules.Default;
 }
 public sealed record EffectiveShipRules(
     int InitialHp,
@@ -53,13 +50,6 @@ public sealed record EffectiveShipRules(
     (int Numerator, int Denominator)? SpawnAngle = null)
 {
     public static EffectiveShipRules Default { get; } = new(100, 3, null, 1);
-    public SpaceBattle.Lib.Angle SpawnAngleValue
-    {
-        get
-        {
-            if (SpawnAngle is { } angle)
-                return new(angle.Numerator, angle.Denominator);
-            return new SpaceBattle.Lib.Angle(0, 8);
-        }
-    }
+    public SpaceBattle.Lib.Angle SpawnAngleValue =>
+        SpawnAngle is { } a ? new(a.Numerator, a.Denominator) : new SpaceBattle.Lib.Angle(0, 8);
 }

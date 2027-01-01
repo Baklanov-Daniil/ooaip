@@ -69,13 +69,12 @@ public readonly record struct EntityKey
 
     public static bool IsKeyText(string? name) => TryParse(name, out _);
 
-    private static int HexValue(char ch)
+    private static int HexValue(char ch) => ch switch
+
     {
-        if (ch >= '0' && ch <= '9')
-            return ch - '0';
-        if (ch >= 'a' && ch <= 'f')
-            return ch - 'a' + 10;
-        return -1;
-    }
+        >= '0' and <= '9' => ch - '0',
+        >= 'a' and <= 'f' => ch - 'a' + 10,
+        _ => -1
+    };
     public override string ToString() => _text ?? string.Empty;
 }

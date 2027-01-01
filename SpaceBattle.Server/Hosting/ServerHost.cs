@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
+using SpaceBattle.Server.Cluster;
 using SpaceBattle.Server.CommandProcessing;
 using SpaceBattle.Server.CommandProcessing.Handlers;
 using SpaceBattle.Server.CommandProcessing.SystemHandlers;
@@ -57,6 +58,8 @@ public static class ServerHost
         services.AddSingleton<IGameMigrationJournal, InMemoryGameMigrationJournal>();
         services.AddSingleton<ISequenceGenerator, MonotonicSequenceGenerator>();
         services.AddSingleton<IRateLimiter, TokenBucketRateLimiter>();
+        services.AddHttpClient("cluster");
+        services.AddSingleton<IClusterProxy, ClusterProxy>();
         services.AddSingleton<PartitionedCommandQueue>();
         services.AddSingleton<ICommandQueueState>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
         services.AddSingleton<ICommandEnqueuer>(sp => sp.GetRequiredService<PartitionedCommandQueue>());
@@ -86,20 +89,20 @@ public static class ServerHost
         services.AddHostedService<GameTickService>();
         services.AddSingleton<ServerMaintenanceState>();
         services.AddSingleton<GamePersistence>();
-        services.AddSingleton<GameQueryService>();
-        services.AddSingleton<GameCommandService>();
-        services.AddSingleton<WorkerAdminService>();
-        services.AddSingleton<ServerLifecycleService>();
+        services.AddSingleton<GameApiService>();
     }
     private static void ConfigurePipeline(WebApplication app)
     {
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        app.UseRouting();
+        app.UseMiddleware<ClusterInternalMiddleware>();
         app.UseMiddleware<UnhandledExceptionMiddleware>();
         app.UseMiddleware<RequestStateMiddleware>();
         app.UseMiddleware<ParsingConcurrencyMiddleware>();
         app.UseMiddleware<RequestBodyMiddleware>();
         app.UseMiddleware<StrictJsonMiddleware>();
+        app.UseMiddleware<ClusterProxyMiddleware>();
         app.UseMiddleware<GameValidationMiddleware>();
         app.UseMiddleware<ParticipantValidationMiddleware>();
         app.UseMiddleware<RateLimitMiddleware>();

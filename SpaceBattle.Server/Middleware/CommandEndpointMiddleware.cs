@@ -32,6 +32,13 @@ public sealed class CommandEndpointMiddleware(
 
             return;
         }
+        if (!enqueuer.IsAccepting)
+        {
+            logger.LogWarning("Rejected command: server is shutting down");
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Server is shutting down", retryAfterSeconds: 1);
+
+            return;
+        }
         if (maintenance is { IsSuspended: true })
         {
             logger.LogWarning("Rejected command: {Reason} is in progress", maintenance.Reason);
@@ -61,14 +68,14 @@ public sealed class CommandEndpointMiddleware(
             CanonicalGameId: gameId);
         statusWriter.RegisterQueued(queuedCommand);
         var outcome = await enqueuer.EnqueueAsync(queuedCommand, context.RequestAborted);
-        if (outcome == QueueEnqueueOutcome.Enqueued)
+        switch (outcome)
+
         {
-                var target = envelope.Username;
-                if (envelope.Command.Args.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                    envelope.Command.Args.TryGetProperty("ship_id", out var shipId))
-                {
-                    target = shipId.ToString();
-                }
+            case QueueEnqueueOutcome.Enqueued:
+                var target = envelope.Command.Args.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    envelope.Command.Args.TryGetProperty("ship_id", out var shipId)
+                        ? shipId.ToString()
+                        : envelope.Username;
                 journal?.Record(gameId, new GameLogEntry(
                     queuedCommand.EnqueuedAt,
                     envelope.Username,
@@ -114,9 +121,7 @@ public sealed class CommandEndpointMiddleware(
                         envelope.GameId);
                 }
                 return;
-        }
-        if (outcome == QueueEnqueueOutcome.QueueFull)
-        {
+            case QueueEnqueueOutcome.QueueFull:
                 await RejectAsync(
 
                     context,
@@ -130,9 +135,7 @@ public sealed class CommandEndpointMiddleware(
                     partition);
 
                 return;
-        }
-        if (outcome == QueueEnqueueOutcome.ShuttingDown)
-        {
+            case QueueEnqueueOutcome.ShuttingDown:
                 await RejectAsync(
                     context,
                     commandId,
@@ -142,9 +145,7 @@ public sealed class CommandEndpointMiddleware(
                     commandId,
                     envelope.GameId);
                 return;
-        }
-        if (outcome == QueueEnqueueOutcome.PartitionStopped)
-        {
+            case QueueEnqueueOutcome.PartitionStopped:
                 await RejectAsync(
                     context,
                     commandId,
@@ -156,9 +157,7 @@ public sealed class CommandEndpointMiddleware(
                     envelope.Command.Type,
                     partition);
                 return;
-        }
-        if (outcome == QueueEnqueueOutcome.ClientCancelled)
-        {
+            case QueueEnqueueOutcome.ClientCancelled:
                 statusWriter.Remove(commandId);
                 logger.LogInformation(
                     "Dropped command {CommandId} (game={GameId}) before enqueue due to client cancellation",

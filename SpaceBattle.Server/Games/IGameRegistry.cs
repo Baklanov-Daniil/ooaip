@@ -17,6 +17,5 @@ public interface IGameRegistry :
         IReadOnlyDictionary<string, int>? fleet = null,
         int? fleetSize = null);
     bool TryRegisterRestoredGame(string gameId, GameSessionSpec spec, RestoredGameState state);
-    DateTimeOffset? CreatedAt(string gameId);
-    IReadOnlyList<GameSession> Sessions { get; }
+    bool Remove(string gameId);
 }

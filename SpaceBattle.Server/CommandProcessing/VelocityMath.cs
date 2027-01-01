@@ -29,7 +29,18 @@ public static class VelocityMath
                 }
             }
         }
+        if (candidates.Count == 0)
+            return new Vector(0, 0);
         var closest = candidates.MinBy(candidate => candidate.Error);
         return new Vector(closest.X, closest.Y);
+    }
+    public static double Magnitude(Vector velocity) =>
+        Math.Sqrt((double)velocity[0] * velocity[0] + (double)velocity[1] * velocity[1]);
+    public static double AngleDegrees(Vector velocity)
+    {
+        if (velocity[0] == 0 && velocity[1] == 0)
+            return 0;
+        var degrees = Math.Atan2(velocity[1], velocity[0]) * 180.0 / Math.PI;
+        return degrees < 0 ? degrees + 360 : degrees;
     }
 }

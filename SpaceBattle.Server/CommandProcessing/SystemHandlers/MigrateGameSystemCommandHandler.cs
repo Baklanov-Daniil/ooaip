@@ -43,7 +43,7 @@ public sealed class MigrateGameSystemCommandHandler(
             if (logger is not null)
             {
                 logger.Log(
-                    LogLevelFor(latency),
+                    latency > SlowMigrationThreshold ? LogLevel.Warning : LogLevel.Information,
                     "Game {GameId} migrated from worker #{From} to worker #{To} in {LatencyMs} ms",
 
                     session.GameId,
@@ -60,11 +60,5 @@ public sealed class MigrateGameSystemCommandHandler(
         }
         error = null;
         return true;
-    }
-    private static LogLevel LogLevelFor(TimeSpan latency)
-    {
-        if (latency > SlowMigrationThreshold)
-            return LogLevel.Warning;
-        return LogLevel.Information;
     }
 }

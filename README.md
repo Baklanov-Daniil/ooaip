@@ -42,30 +42,42 @@ HTTP POST /command
 
 ---
 
-## Структура сервера
+## Кластер из двух серверов и Proxy
 
-Сервер разбит на слои с одной ответственностью у каждого каталога:
+Сервер умеет работать как один из двух узлов. Команды для чужой игры узел
+пересылает соседнему через `ClusterProxy` (паттерн Proxy), а игра переносится
+целиком через внутренние эндпоинты.
 
-| Каталог | Ответственность |
-| :--- | :--- |
-| `Contracts` | DTO и типы HTTP/API: запросы, ответы, снимки арены, дампы, статусы команд. |
-| `Configuration` | `ServerOptions`, декларативный валидатор, парсер правил игры и адаптация правил в `EffectiveGameRules`. |
-| `Games` | Домен партии: `GameSession` (частичные файлы: состояние, симуляция, коллизии, персистентность), реестр игр, корабли, снаряды, дамп/восстановление. |
-| `CommandProcessing` | Парсер аргументов, процессор команд, стратегия обработчиков (`IGameCommandHandler`), системные команды и журнал. |
-| `Queues` | Ограниченная партиционированная очередь, политика заполнения, диагностика глубины. |
-| `Workers` | Фоновые обработчики партиций и тиковая служба, диагностика загруженности. |
-| `Routing` | Хэш-таблица маршрутизации `game_id -> partition` и ключи сущностей. |
-| `RateLimiting` | Token-bucket лимитер на игрока. |
-| `Health` | Готовность воркеров и состояние обслуживания (дамп/восстановление). |
-| `Middleware` | Конвейер HTTP: лимиты тела, строгий JSON, валидация игры/игрока, rate limit, постановка команды. |
-| `Hosting` | Composition Root (`ServerHost`) и прикладные службы: `GameQueryService`, `GameCommandService`, `WorkerAdminService`, `ServerLifecycleService`, `AdminProtocol`. |
-| `Controllers` | Тонкие HTTP-адаптеры: только маршрутизация и преобразование `ApiOperationResult` в ответ. |
+Конфигурация узла A (порт 5080, сосед на 5081):
 
-Прикладные службы разделены по сценариям (SRP): чтение состояния, выполнение игровых
-команд, административные операции с воркерами и жизненный цикл сервера. Контроллеры
-зависят только от нужной им службы (ISP), а сервисы — от интерфейсов домена (DIP).
+```json
+"Cluster": {
+  "Enabled": true,
+  "NodeId": "A",
+  "PeerBaseUrl": "http://localhost:5081",
+  "SharedSecret": "change-me"
+}
+```
 
----
+Узел B зеркально: порт 5081, `PeerBaseUrl` — `http://localhost:5080`, тот же
+`SharedSecret`. Запуск:
+
+```bash
+dotnet run --project SpaceBattle.Server -- --Server:Http:Port=5080 --Server:Cluster:Enabled=true --Server:Cluster:NodeId=A --Server:Cluster:PeerBaseUrl=http://localhost:5081
+dotnet run --project SpaceBattle.Server -- --Server:Http:Port=5081 --Server:Cluster:Enabled=true --Server:Cluster:NodeId=B --Server:Cluster:PeerBaseUrl=http://localhost:5080
+```
+
+Перенос игры на соседний узел:
+
+```http
+POST /admin/games/match-42/migrate
+{ "partition": 0, "node": "B" }
+```
+
+`ClusterProxy` снимет дамп игры, отправит его на `POST /internal/games` соседа,
+дождётся подтверждения и удалит локальную копию. Дальнейшие команды для этой игры
+узел A будет пересылать узлу B. Внутренние эндпоинты `/internal/*` защищены
+заголовком `X-Cluster-Key`.
 
 ---
 

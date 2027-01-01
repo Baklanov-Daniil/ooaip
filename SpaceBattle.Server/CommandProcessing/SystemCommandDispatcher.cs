@@ -35,17 +35,16 @@ public sealed class SystemCommandDispatcher(
             ? EmptyArgs
             : JsonSerializer.SerializeToElement(args);
         var envelope = new CommandEnvelope("__system__", gameId, new CommandPayload(commandType, argsElement));
-        var canonicalGameId = gameId;
-        if (games.TryResolveGame(gameId, out var session))
-            canonicalGameId = session!.GameId;
         var queued = new QueuedCommand(
+
             commandId,
             sequence,
+
             partition,
             envelope,
             timeProvider.GetUtcNow(),
             IsSystemCommand: true,
-            CanonicalGameId: canonicalGameId);
+            CanonicalGameId: games.TryResolveGame(gameId, out var session) ? session!.GameId : gameId);
         if (trackStatus)
 
         {

@@ -68,18 +68,10 @@ public static class CollisionMath
         double yInvEntry = -expY - y;
         double yInvExit = expY - y;
 
-        var xEntry = double.NegativeInfinity;
-        if (vx != 0)
-            xEntry = xInvEntry / vx;
-        var xExit = double.PositiveInfinity;
-        if (vx != 0)
-            xExit = xInvExit / vx;
-        var yEntry = double.NegativeInfinity;
-        if (vy != 0)
-            yEntry = yInvEntry / vy;
-        var yExit = double.PositiveInfinity;
-        if (vy != 0)
-            yExit = yInvExit / vy;
+        double xEntry = (vx == 0) ? double.NegativeInfinity : xInvEntry / vx;
+        double xExit = (vx == 0) ? double.PositiveInfinity : xInvExit / vx;
+        double yEntry = (vy == 0) ? double.NegativeInfinity : yInvEntry / vy;
+        double yExit = (vy == 0) ? double.PositiveInfinity : yInvExit / vy;
 
         double entryTime = Math.Max(Math.Min(xEntry, xExit), Math.Min(yEntry, yExit));
         double exitTime = Math.Min(Math.Max(xEntry, xExit), Math.Max(yEntry, yExit));

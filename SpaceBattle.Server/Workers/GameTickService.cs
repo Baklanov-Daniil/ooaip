@@ -53,10 +53,7 @@ public sealed class GameTickService(
                         nextDueAt[game.GameId] = now + interval;
                         deadline = now + interval;
                     }
-                    if (earliestDeadline is null)
-                earliestDeadline = deadline;
-            else
-                earliestDeadline = Math.Min(earliestDeadline.Value, deadline);
+                    earliestDeadline = earliestDeadline is null ? deadline : Math.Min(earliestDeadline.Value, deadline);
                 }
                 var delayMs = earliestDeadline is null
                     ? 100

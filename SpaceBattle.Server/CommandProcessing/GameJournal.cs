@@ -79,15 +79,13 @@ public sealed class InMemoryGameJournal : IGameJournalWriter, IGameJournalReader
             sb.AppendLine("Команд в журнале нет.");
         foreach (var e in entries.OrderBy(entry => entry.At))
         {
-            var detail = TextOr(e.Detail, " :: ");
-            var target = $"корабль {e.Target ?? e.Username}";
-            if (e.Username == "__system__" || e.Username == "система")
-                target = "система игры";
-            var parameters = e.Parameters;
-            if (string.IsNullOrEmpty(parameters))
-                parameters = "{}";
-            var sequence = TextOr(e.Sequence?.ToString(), " seq=");
-            var partition = TextOr(e.Partition?.ToString(), " worker=#");
+            var detail = string.IsNullOrEmpty(e.Detail) ? "" : $" :: {e.Detail}";
+            var target = e.Username == "__system__" || e.Username == "система"
+                ? "система игры"
+                : $"корабль {e.Target ?? e.Username}";
+            var parameters = string.IsNullOrEmpty(e.Parameters) ? "{}" : e.Parameters;
+            var sequence = e.Sequence is null ? "" : $" seq={e.Sequence}";
+            var partition = e.Partition is null ? "" : $" worker=#{e.Partition}";
             sb.AppendLine(
                 $"{e.At:yyyy-MM-dd HH:mm:ss.fff} UTC от {e.Username} -> {target} | команда={e.CommandType} | параметры={parameters} | id={e.CommandId ?? "-"}{sequence}{partition} | статус={e.Status}{detail}");
         }
@@ -119,12 +117,6 @@ public sealed class InMemoryGameJournal : IGameJournalWriter, IGameJournalReader
             sb.AppendLine(line);
         return sb.ToString();
     }
-    private static string TextOr(string? value, string prefix)
-    {
-        if (string.IsNullOrEmpty(value))
-            return "";
-        return prefix + value;
-    }
 }
 public sealed class GameJournalLoggerProvider(IGameJournalWriter journal) : ILoggerProvider
 {
@@ -149,5 +141,4 @@ public sealed class GameJournalLoggerProvider(IGameJournalWriter journal) : ILog
             journal.ServerLine($"[{logLevel}] {categoryName}: {message}");
         }
     }
-
 }

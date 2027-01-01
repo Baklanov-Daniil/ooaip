@@ -613,99 +613,25 @@ GET `/admin/log` — хвост серверного журнала. В адми
 тик-интервала часов, и фронт печатал целые миллисекунды. Длительность в «Журнале миграций»
 теперь печатается с точностью 0.1 мс, а истинный нулевой случай — как «< 0.1 мс».
 
-## 12) Рефакторинг сервера: SOLID, паттерны и структура (29.12.2026)
+## 16) Кластер из двух серверов и Proxy (01.01.2027)
 
-Проверка структуры и кода по мотивам каталога паттернов refactoring.guru. Поведение
-HTTP API и все 452 теста сохранены без изменений.
+Серверная часть переведена на схему «два узла + Proxy»:
 
-**SRP / ISP.** `GameApiService` (23 зависимости в конструкторе, 390 строк) разделён на
-четыре прикладные службы: `GameQueryService` (чтение состояния и лог игры),
-`GameCommandService` (создание партии, системные команды, миграция),
-`WorkerAdminService` (остановка/запуск воркеров и административные снимки) и
-`ServerLifecycleService` (health/readiness, страницы, дамп, восстановление, shutdown).
-Контроллеры зависят только от нужной службы. Общий результат операции вынесен в
-`Contracts/ApiOperationResult.cs`, протокол админки — в `Hosting/AdminProtocol.cs`.
+- `Cluster/ClusterOptions.cs` — `Enabled`, `NodeId`, `PeerBaseUrl`, `SharedSecret`;
+- `Cluster/ClusterProxy.cs` — пересылает `POST /command` соседнему узлу, если игра
+  не найдена локально; переносит игру через `POST /internal/games` и удаляет
+  локальную копию после подтверждения;
+- `Cluster/ClusterProxyMiddleware.cs` — прозрачная пересылка команд после
+  `StrictJsonMiddleware` (Patthern Proxy);
+- `Cluster/ClusterInternalMiddleware.cs` — защищает `/internal/*` заголовком
+  `X-Cluster-Key` и отдаёт 404, когда кластер выключен;
+- `Controllers/InternalController.cs` — импорт, экспорт и удаление игры;
+- `GamePersistence.ExportGame` и `IGameRegistry.Remove` — точки переноса;
+- `MigrateGameRequest.Node` — перенос на соседний узел через
+  `POST /admin/games/{id}/migrate`.
 
-**SRP / DIP.** `GameSession` разделён на частичные файлы по зонам ответственности:
-`GameSession.cs` (состояние и миграция), `.Simulation.cs` (фазы тика), `.Collisions.cs`
-(столкновения), `.Persistence.cs` (дамп/восстановление). `GamePersistence` больше не
-зависит от конкретного `InMemoryGameRegistry`: в `IGameRegistry` добавлены `CreatedAt`
-и `Sessions`, а конструктор принимает интерфейс.
-
-**SRP / OCP.** `GamePersistence.cs` разделён на `GamePersistence` (оркестрация),
-`GameDumpReader` (валидация дампа) и `RestoreModels` (типы результата). Валидатор
-опций `ServerOptionsValidator` переписан декларативно: список правил + вспомогательные
-`Positive`/`Range`/`FiniteAtLeast` вместо 30 вложенных `if`. Парсер правил
-`GameRulesParser` переведён на таблицу секций и общий `TryReadSection<T>`.
-
-**Уменьшение ветвлений.** `StepTick` разбит на фазы `ProcessPendingFires`,
-`ProcessPendingRotations`, `ProcessMovement`, `ProcessProjectiles`, `EvaluateVictory`;
-движение и топливо вынесены в `MoveShip`/`NotifyOutOfFuel`, отскок от границ — в
-`BounceAxis`. В `GameDumpReader` проверки кораблей, снарядов и правил собраны в массивы
-сообщений и `FirstOrDefault`, а не в лестницу `if`. `WorkerAdminService` разрешает
-`game_action` через явные guard-ы, а административный снимок
-строится методами `BuildPartitions`/`BuildGames`/`BuildQueueRows`. `HashRoutingTable`
-ищет первую работающую партицию LINQ-ом. В `ServerOptionsValidator` и `GameRulesParser`
-ветвления заменены декларативными правилами и кортежами.
-
-**Структура и нейминг.** Исправлено имя файла `IUobect.cs` -> `IUObject.cs` (интерфейс
-`IUObject`). В `README.md` добавлена таблица слоёв сервера и описание прикладных служб.
-Комментариев в `.cs`-файлах нет (проверено: 0).
-
-**Метрики.** В `SpaceBattle.Server` количество `if` уменьшено с 396 до 306; суммарно
-в `SpaceBattle.Server` и `SpaceBattle.Lib` — с 415 до 325. Сохранены все сценарии,
-сообщения об ошибках и 452 теста.
-
-## 13) Зачистка условных ветвлений по методике `ifs.md` (29.12.2026)
-
-Изучено руководство по системному сокращению условных ветвлений и применены его
-механизмы к серверу. Поведение API и все 452 теста сохранены.
-
-**Запрещённые конструкции удалены из production-кода:** `switch` (включая switch-
-выражения), `else if` и реальные тернарные операторы `?:`. Все развилки записаны
-явными `if` с ранним возвратом — это осознанный выбор: switch и `?:` скрывают
-ветвление, но не уменьшают сложность, а по методике считаются хуже читаемого `if`.
-
-**Централизованные адаптеры границ.** Повторяющиеся проверки вынесены в компактные
-помощники с ровно одним `if`:
-
-- `GameDumpReader.When(condition, message)` — таблицы сообщений валидации вместо
-  лестниц `if`;
-- `GameRulesParser.Result<T>(ok, value, error)` и `When(...)` — единый результат
-  чтения секции rules;
-- `ServerOptionsValidator` — декларативные `Positive`/`Range`/`FiniteAtLeast`;
-- `GameJournal.TextOr` — суффиксы журнала без повторных проверок null/пустой строки;
-- `HashRoutingTable.Flag` — преобразование bool в 0/1.
-
-**Полиморфные и явные результаты.** `WorkerAdminService.ResolveGameAction` заменён
-на явные guard-ы, `BuildPartitions`/`BuildGames`/`BuildQueueRows` строят
-административный снимок без тернарников. `CommandEndpointMiddleware` и
-`PartitionedCommandQueue` разворачивают исходы постановки в явные ветви возврата.
-`EntityKey.HexValue` и `GameSession.SpawnPoint` переведены с switch на if.
-
-**Метрики.** В `SpaceBattle.Server` и `SpaceBattle.Lib`: `switch` — 0, `else if` — 0,
-реальных `?:` — 0. Число явных `if` выросло с 306 до 416, потому что все прежние
-switch/тернарники развёрнуты в guard-ы; это соответствует правилу «лучше явный `if`,
-чем скрытый switch». Все 452 теста проходят, предупреждений сборки нет.
-
-## 14) Повышение покрытия тестами (30.12.2026)
-
-Добавлено 85 интеграционных и модульных тестов (`CoverageGapTests`,
-`UnitCoverageTests`, `MoreCoverageTests`, `GameAndQueueCoverageTests`,
-`SimulationCoverageTests`, `FinalCoverageTests`), всего в решении **537 тестов**.
-Покрытие выросло с 94.35% строк / 85.39% веток до **98.97% строк / 94.04% веток**;
-`SpaceBattle.Lib` — 100% строк / 99.13% веток.
-
-Попутно исправлены найденные тестами дефекты:
-- восстановление из дампа с `participants: null` падало с 500 вместо 400;
-- идентификатор снаряда короче префикса `p-` вызывал `ArgumentOutOfRangeException`;
-- `POST /admin/shutdown` возвращал 406 из-за возврата `string` вместо `byte[]`;
-- валидация `fuel.enabled` могла вызвать `GetBoolean()` на не-булевом значении;
-- убран недостижимый `candidates.Count == 0` в `VelocityMath.ClampMagnitude`.
-
-Оставшиеся 1.03% строк и 5.96% веток — это конкурентные и cancellation-пути
-(`PartitionedCommandQueue`, `RequestBodyMiddleware`, `CommandWorkerService`),
-ветки миграции воркеров и проверки коллизий 64-битных хэшей. Для их покрытия нужны
-отдельные fault-injection тесты (гонки, отмена запроса, переполнение очереди) или
-осознанное удаление защитных веток; в рамках этой версии они сохранены, так как
-обеспечивают устойчивость сервера.
+Кластер по умолчанию выключен (`Server:Cluster:Enabled=false`), поэтому все
+существующие тесты и сценарии работают как раньше. Добавлены модульные тесты
+`ClusterProxyTests` (пересылка команды, перенос игры, секрет, удаление локальной
+копии). Документация: README (раздел «Кластер из двух серверов и Proxy») и
+`docs/adr/ADR-13-cluster-proxy.md`.

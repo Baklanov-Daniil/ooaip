@@ -3,14 +3,12 @@ using SpaceBattle.Server.Contracts;
 using SpaceBattle.Server.Hosting;
 namespace SpaceBattle.Server.Controllers;
 [Route("commands")]
-public sealed class CommandsController(GameQueryService queries) : ApiControllerBase
+public sealed class CommandsController(GameApiService api) : ApiControllerBase
 {
     [HttpGet("{commandId}")]
     public IActionResult Get(string commandId)
     {
-        var result = queries.GetCommandStatus(commandId);
-        if (result is null)
-            return NotFound(new ErrorResponse("Command was not found"));
-        return Ok(result);
+        var result = api.GetCommandStatus(commandId);
+        return result is null ? NotFound(new ErrorResponse("Command was not found")) : Ok(result);
     }
 }

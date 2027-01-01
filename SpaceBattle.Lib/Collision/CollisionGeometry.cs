@@ -48,9 +48,7 @@ namespace SpaceBattle.Lib
         public Point Normalize()
         {
             var length = Math.Sqrt(X * X + Y * Y);
-            if (length > 1e-8)
-            return new Point(X / length, Y / length);
-        return this;
+            return length > 1e-8 ? new Point(X / length, Y / length) : this;
         }
     }
 
