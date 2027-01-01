@@ -32,7 +32,7 @@ namespace SpaceBattle.Lib.Tests
             Ioc.Resolve<App.ICommand>("IoC.Register", "Field.Size", (object[] args) =>
             (object)100).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) =>
             (object)1000).Execute();
 
             var generator = new CollisionDataGenerator(object1, object2);
@@ -59,13 +59,13 @@ namespace SpaceBattle.Lib.Tests
             Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.ObjectsDictionary", (object[] args) =>
             objectShapes).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Data.Size", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Data.Size", (object[] args) =>
             (object)10).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Field.Size", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Field.Size", (object[] args) =>
             (object)50).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) =>
             (object)50).Execute();
 
             var generator = new CollisionDataGenerator(object1, object2);
@@ -98,16 +98,16 @@ namespace SpaceBattle.Lib.Tests
                 { object2, new Polygon(new List<Point>()) }
             };
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.ObjectsDictionary", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.ObjectsDictionary", (object[] args) =>
             objectShapes).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Data.Size", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Data.Size", (object[] args) =>
             (object)10).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Field.Size", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Field.Size", (object[] args) =>
             (object)50).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "CollisionGenerator.MaxTries", (object[] args) =>
             (object)50).Execute();
 
             var generator = new CollisionDataGenerator(object1, object2);

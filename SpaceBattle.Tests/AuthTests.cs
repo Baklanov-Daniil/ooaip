@@ -27,11 +27,11 @@ public class AuthTests : IDisposable
     [Fact]
     public void AuthCommand_WithValidToken_ExecutesWithoutException()
     {
-        var context = new TestAuthContext 
-        { 
-            Token = "valid_token", 
-            GameId = "game_1", 
-            PlayerId = "player_1" 
+        var context = new TestAuthContext
+        {
+            Token = "valid_token",
+            GameId = "game_1",
+            PlayerId = "player_1"
         };
 
         var authCmd = Ioc.Resolve<App.ICommand>("Actions.Auth", context);
@@ -45,11 +45,11 @@ public class AuthTests : IDisposable
     {
         new RegisterIoCDependencyAuth().Execute();
 
-        var context = new TestAuthContext 
-        { 
-            Token = "", 
-            GameId = "game_1", 
-            PlayerId = "player_1" 
+        var context = new TestAuthContext
+        {
+            Token = "",
+            GameId = "game_1",
+            PlayerId = "player_1"
         };
 
         var authCmd = Ioc.Resolve<App.ICommand>("Actions.Auth", context);

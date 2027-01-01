@@ -16,7 +16,7 @@ public class RotateCommand_tests
         rotate_cmd.Execute();
 
         ship.VerifySet(r => r.CurrentAngle = new Angle(45, 4));
-        
+
     }
 
     [Fact]

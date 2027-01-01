@@ -8,13 +8,13 @@ public class CommandInjectableTests
     public void Execute_ShouldCallInjectedCommand()
     {
         var mockCommand = new MockCommand();
-        
+
         var target = new CommandInjectableCommand();
-        
+
         target.Inject(mockCommand);
-        
+
         target.Execute();
-        
+
         Assert.True(mockCommand.IsExecuted);
     }
 
@@ -25,14 +25,13 @@ public class CommandInjectableTests
         Assert.Throws<InvalidOperationException>(() => target.Execute());
     }
 }
-
-// заглушка для проверки факта вызова
 public class MockCommand : ICommand
+
 {
     public bool IsExecuted { get; private set; }
-
     public void Execute()
     {
+
         IsExecuted = true;
     }
 }

@@ -19,7 +19,7 @@ namespace SpaceBattle.Lib.Tests
         {
 
             var registerMc = new RegisterIoCDependencyMacroCommand();
-            
+
             registerMc.Execute();
 
             var registerCommand = new RegisterIoCDependencyMacroMoveRotate();

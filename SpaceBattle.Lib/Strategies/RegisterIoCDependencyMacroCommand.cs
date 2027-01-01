@@ -7,7 +7,7 @@ namespace SpaceBattle.Lib
     {
         public void Execute()
         {
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.Macro", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.Macro", (object[] args) =>
             new MacroCommand((ICommand[])args[0])).Execute();
         }
     }

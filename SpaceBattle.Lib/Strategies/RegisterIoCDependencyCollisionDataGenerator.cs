@@ -5,7 +5,7 @@ namespace SpaceBattle.Lib
     {
         public void Execute()
         {
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.DataGenerator", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.DataGenerator", (object[] args) =>
             new CollisionDataGenerator(
                 (string)args[0],
                 (string)args[1]))

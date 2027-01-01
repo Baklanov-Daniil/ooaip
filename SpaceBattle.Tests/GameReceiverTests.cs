@@ -17,7 +17,7 @@ namespace SpaceBattle.Lib.Tests
         public void Receive_AddsCommandToQueue()
         {
             var queue = new Queue<ICommand>();
-            
+
 
             Ioc.Resolve<App.ICommand>(
                 "IoC.Register",

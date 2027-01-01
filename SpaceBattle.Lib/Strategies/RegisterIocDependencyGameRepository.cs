@@ -12,12 +12,12 @@ namespace SpaceBattle.Lib
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Item.Get", (object[] args) =>
             {
                 var key = (string)args[0];
-                
+
                 if (gameItems.TryGetValue(key, out var item))
                 {
                     return item;
                 }
-                
+
                 throw new KeyNotFoundException($"Game item '{key}' not found.");
             }).Execute();
 
@@ -25,7 +25,7 @@ namespace SpaceBattle.Lib
             {
                 var key = (string)args[0];
                 var value = args[1];
-                
+
                 return new DelegateCommand(() =>
                 {
                     gameItems.TryAdd(key, value);
@@ -35,7 +35,7 @@ namespace SpaceBattle.Lib
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Item.Remove", (object[] args) =>
             {
                 var key = (string)args[0];
-                
+
                 return new DelegateCommand(() =>
                 {
                     gameItems.TryRemove(key, out _);

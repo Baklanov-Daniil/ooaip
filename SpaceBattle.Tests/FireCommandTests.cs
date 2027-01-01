@@ -51,7 +51,7 @@ namespace SpaceBattle.Lib.Tests
             {
                 var weapon = (IMoving)args[0];
                 weapon.Position = (Vector)args[1];
-                return universalCommandToken; 
+                return universalCommandToken;
             }).Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Receiver", (object[] args) => receiverMock.Object).Execute();
@@ -61,15 +61,15 @@ namespace SpaceBattle.Lib.Tests
                 gameItems[(string)args[0]] = args[1];
                 return universalCommandToken;
             }).Execute();
-            
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Item.Get", (object[] args) => gameItems[(string)args[0]]).Execute();
-            
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.Move", (object[] args) => universalCommandToken).Execute();
 
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.Fire", (object[] args) => 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.Fire", (object[] args) =>
                 new FireCommand(
-                    (Vector)args[0], 
-                    (Vector)args[1], 
+                    (Vector)args[0],
+                    (Vector)args[1],
                     Convert.ToDouble(args[2])
                 )
             ).Execute();

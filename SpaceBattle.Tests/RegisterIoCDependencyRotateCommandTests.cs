@@ -20,7 +20,7 @@ namespace SpaceBattle.Lib.Tests
         {
             var mockRotating = new Mock<IRotating>();
             var mockGameObject = new Mock<object>();
-            
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Adapters.IRotating", (object[] args)
              => mockRotating.Object).Execute();
 
@@ -28,7 +28,7 @@ namespace SpaceBattle.Lib.Tests
             register.Execute();
 
             var command = Ioc.Resolve<ICommand>("Commands.Rotate", mockGameObject.Object);
-            
+
             Assert.NotNull(command);
         }
 

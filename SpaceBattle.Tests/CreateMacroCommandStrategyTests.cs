@@ -20,19 +20,19 @@ namespace SpaceBattle.Lib.Test
         {
             Ioc.Resolve<App.ICommand>("IoC.Register", "Specs.Test", (object[] args) => new[] { "Commands.A", "Commands.B" }
             ).Execute();
-            
+
             var mockCmdA = Mock.Of<ICommand>();
             var mockCmdB = Mock.Of<ICommand>();
-            
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.A", (object[] args) => mockCmdA
             ).Execute();
-            
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.B", (object[] args) => mockCmdB
             ).Execute();
 
             var strategy = new CreateMacroCommandStrategy("Test");
             var macro = strategy.Resolve(Array.Empty<object>());
-            
+
             macro.Execute();
 
             Mock.Get(mockCmdA).Verify(c => c.Execute(), Times.Once);

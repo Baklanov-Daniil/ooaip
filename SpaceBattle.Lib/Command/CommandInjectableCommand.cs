@@ -13,7 +13,7 @@ public class CommandInjectableCommand : ICommand, ICommandInjectable
     {
         if (_command == null)
             throw new InvalidOperationException("Command not injected");
-        
+
         _command.Execute();
     }
 }
